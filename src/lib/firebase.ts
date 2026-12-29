@@ -84,7 +84,11 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+// Avoid a live Firestore network probe when the Node test suite imports frontend services.
+const isTestRuntime = typeof process !== 'undefined' && process.env.NODE_ENV === 'test';
+if (!isTestRuntime) {
+  void testConnection();
+}
 
 export const firebaseProjectMeta = {
   projectId: firebaseConfig.projectId,
