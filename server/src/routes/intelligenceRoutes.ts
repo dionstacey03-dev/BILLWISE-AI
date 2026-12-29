@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
+import { requireAuth, requireWorkspaceAccess, type AuthenticatedRequest } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/uploadValidation.ts';
 import { GeminiServiceError } from '../services/geminiService.ts';
 import {
@@ -26,6 +26,27 @@ const assistantLimiter = createRateLimiter({
   maxRequests: 20,
   keyFn: userWorkspaceKey('assistant'),
   message: 'AI Assistant rate limit reached. Please wait a minute before asking more questions.',
+});
+
+const userAssistantLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 30,
+  keyFn: (req) => `assistant-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
+  message: 'Your account has reached its AI assistant limit. Please wait before retrying.',
+});
+
+const userInsightLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 25,
+  keyFn: (req) => `insight-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
+  message: 'Your account has reached its AI analysis limit. Please wait before retrying.',
+});
+
+const userCategorizeLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 45,
+  keyFn: (req) => `categorize-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
+  message: 'Your account has reached its categorisation limit. Please wait before retrying.',
 });
 
 const insightLimiter = createRateLimiter({
@@ -78,6 +99,8 @@ const AssistantRequestSchema = z.object({
 intelligenceRouter.post(
   '/assistant',
   requireAuth,
+  requireWorkspaceAccess(),
+  userAssistantLimiter,
   assistantLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -133,6 +156,8 @@ const AnomaliesExplainSchema = z.object({
 intelligenceRouter.post(
   '/anomalies/explain',
   requireAuth,
+  requireWorkspaceAccess(),
+  userInsightLimiter,
   insightLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -162,6 +187,8 @@ const VendorSummarySchema = z.object({
 intelligenceRouter.post(
   '/vendor/summary',
   requireAuth,
+  requireWorkspaceAccess(),
+  userInsightLimiter,
   insightLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -194,6 +221,8 @@ const CategorizeSchema = z.object({
 intelligenceRouter.post(
   '/categorize',
   requireAuth,
+  requireWorkspaceAccess(),
+  userCategorizeLimiter,
   categorizeLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -226,6 +255,8 @@ const NaturalReportSchema = z.object({
 intelligenceRouter.post(
   '/report/generate',
   requireAuth,
+  requireWorkspaceAccess(),
+  userInsightLimiter,
   insightLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -248,7 +279,7 @@ intelligenceRouter.post(
   }
 );
 
-intelligenceRouter.get('/usage', requireAuth, (req: Request, res: Response) => {
+intelligenceRouter.get('/usage', requireAuth, requireWorkspaceAccess(), (req: Request, res: Response) => {
   const authReq = req as AuthenticatedRequest;
   return res.json({
     success: true,
