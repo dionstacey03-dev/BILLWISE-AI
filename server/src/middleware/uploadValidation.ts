@@ -1,0 +1,220 @@
+import crypto from 'node:crypto';
+import type { NextFunction, Request, Response } from 'express';
+import multer from 'multer';
+
+export const SUPPORTED_MIME_TYPES = [
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+] as const;
+
+export type SupportedMimeType = (typeof SUPPORTED_MIME_TYPES)[number];
+
+export function getMaxUploadBytes(): number {
+  const envMb = Number(process.env.MAX_UPLOAD_MB || 10);
+  const safeMb = Number.isFinite(envMb) && envMb > 0 && envMb <= 25 ? envMb : 10;
+  return Math.round(safeMb * 1024 * 1024);
+}
+
+export function computeDocumentHash(buffer: Buffer): string {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+export interface FileValidationResult {
+  valid: boolean;
+  detectedMimeType?: SupportedMimeType;
+  code?: string;
+  message?: string;
+}
+
+/**
+ * Verifies real binary magic bytes so renamed/spoofed or corrupted files are rejected
+ * before ever reaching the Gemini API.
+ */
+export function validateFileBuffer(
+  buffer: Buffer,
+  declaredMimeType: string,
+  originalName: string
+): FileValidationResult {
+  if (!buffer || buffer.length === 0) {
+    return {
+      valid: false,
+      code: 'EMPTY_DOCUMENT',
+      message: 'Uploaded file is empty (0 bytes). Please select a valid invoice or receipt.',
+    };
+  }
+
+  const maxBytes = getMaxUploadBytes();
+  if (buffer.length > maxBytes) {
+    return {
+      valid: false,
+      code: 'FILE_TOO_LARGE',
+      message: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.`,
+    };
+  }
+
+  const isPdfHeader = buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+  const isJpegHeader =
+    buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPngHeader =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a;
+  const isWebpHeader =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  const normalizedMime = declaredMimeType.toLowerCase();
+  const lowerName = originalName.toLowerCase();
+
+  if (normalizedMime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+    if (!isPdfHeader) {
+      return {
+        valid: false,
+        code: 'CORRUPTED_PDF',
+        message: 'The uploaded PDF appears corrupted or is not a valid PDF document.',
+      };
+    }
+    return { valid: true, detectedMimeType: 'application/pdf' };
+  }
+
+  if (isJpegHeader) return { valid: true, detectedMimeType: 'image/jpeg' };
+  if (isPngHeader) return { valid: true, detectedMimeType: 'image/png' };
+  if (isWebpHeader) return { valid: true, detectedMimeType: 'image/webp' };
+
+  return {
+    valid: false,
+    code: 'UNSUPPORTED_FILE_TYPE',
+    message: 'Unsupported or unreadable file format. Upload a valid PDF, JPG, JPEG, PNG, or WEBP document.',
+  };
+}
+
+export const uploadSingleDocument = (req: Request, res: Response, next: NextFunction) => {
+  const uploader = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: getMaxUploadBytes(), files: 1 },
+    fileFilter: (_req, file, cb) => {
+      const lower = file.originalname.toLowerCase();
+      const allowedExt =
+        lower.endsWith('.pdf') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp');
+      const allowedMime = (SUPPORTED_MIME_TYPES as readonly string[]).includes(
+        file.mimetype.toLowerCase()
+      );
+      if (allowedMime || allowedExt) {
+        cb(null, true);
+      } else {
+        cb(new Error('UNSUPPORTED_FILE_TYPE'));
+      }
+    },
+  }).single('file');
+
+  uploader(req, res, (err: unknown) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        const mb = Math.round(getMaxUploadBytes() / (1024 * 1024));
+        return res.status(413).json({
+          error: {
+            code: 'FILE_TOO_LARGE',
+            message: `File exceeds the maximum allowed size of ${mb} MB.`,
+          },
+        });
+      }
+      return res.status(400).json({
+        error: {
+          code: 'UNSUPPORTED_FILE_TYPE',
+          message: 'Unsupported file type. Please upload a PDF, JPG, JPEG, PNG, or WEBP file.',
+        },
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        error: {
+          code: 'MISSING_FILE',
+          message: 'No document file was attached under the "file" field.',
+        },
+      });
+    }
+
+    const validation = validateFileBuffer(
+      req.file.buffer,
+      req.file.mimetype,
+      req.file.originalname
+    );
+    if (!validation.valid || !validation.detectedMimeType) {
+      return res.status(400).json({
+        error: {
+          code: validation.code || 'INVALID_FILE',
+          message: validation.message || 'Uploaded file failed validation.',
+        },
+      });
+    }
+
+    // Store sanitized detected MIME type on request for downstream handlers
+    (req as Request & { validatedMimeType?: SupportedMimeType }).validatedMimeType =
+      validation.detectedMimeType;
+    return next();
+  });
+};
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+export function createRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  keyFn?: (req: Request) => string;
+  message?: string;
+}) {
+  const buckets = new Map<string, RateLimitBucket>();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = options.keyFn
+      ? options.keyFn(req)
+      : req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+
+    if (buckets.size > 5000) {
+      for (const [k, b] of buckets.entries()) {
+        if (now >= b.resetAt) buckets.delete(k);
+      }
+    }
+
+    const bucket = buckets.get(key);
+
+    if (!bucket || now >= bucket.resetAt) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
+
+    if (bucket.count >= options.maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        error: {
+          code: 'RATE_LIMITED',
+          message:
+            options.message ||
+            `Too many requests. Please retry in ${retryAfterSec} seconds.`,
+        },
+      });
+    }
+
+    bucket.count += 1;
+    return next();
+  };
+}

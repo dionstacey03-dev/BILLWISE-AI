@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe user profile metadata isolated from PII fields.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "role": { "type": "string", "enum": ["Owner", "Finance Manager", "Accountant", "Member"] },
+        "timezone": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Owner-only PII document.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "updatedAt"]
+    },
+    "MembershipIndex": {
+      "title": "MembershipIndex",
+      "description": "Per-user index listing authorized multi-tenant workspaces.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["Owner", "Admin", "Accountant", "Member", "Viewer"] },
+        "workspaceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["business", "individual"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "userId", "role", "workspaceName", "mode", "joinedAt", "updatedAt"]
+    },
+    "DeletionRequest": {
+      "title": "DeletionRequest",
+      "description": "User-submitted account deletion request record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["requested"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "status", "createdAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Multi-tenant individual or business financial workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["business", "individual"] },
+        "planName": { "type": "string", "enum": ["Starter", "Growth", "Enterprise"] },
+        "planPriceLabel": { "type": "string", "maxLength": 60 },
+        "monthlyDocsLimit": { "type": "number" },
+        "exchangeRateUsdToLkr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "mode", "planName", "monthlyDocsLimit", "exchangeRateUsdToLkr", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authorized member of a workspace with RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "role": { "type": "string", "enum": ["Owner", "Admin", "Accountant", "Member", "Viewer"] },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "displayName", "email", "role", "joinedAt", "updatedAt"]
+    },
+    "WorkspaceInvitation": {
+      "title": "WorkspaceInvitation",
+      "description": "Token-hashed expiring workspace invitation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tokenHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "invitedEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["Admin", "Accountant", "Member", "Viewer"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked", "expired"] },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "acceptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "tokenHash", "invitedEmail", "role", "status", "invitedByUid", "expiresAt", "createdAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Supplier or merchant entity scoped inside a multi-tenant workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 400 },
+        "taxId": { "type": "string", "maxLength": 80 },
+        "defaultCategory": {
+          "type": "string",
+          "enum": ["Food & Dining", "Transportation", "Office Supplies", "Software & Technology", "Utilities", "Healthcare", "Travel", "Other"]
+        },
+        "country": { "type": "string", "maxLength": 80 },
+        "accentColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "website": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "createdByUid", "name", "defaultCategory", "accentColor", "createdAt", "updatedAt"]
+    },
+    "FinancialDocument": {
+      "title": "FinancialDocument",
+      "description": "Multi-tenant invoice or receipt record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "documentType": { "type": "string", "enum": ["invoice", "receipt"] },
+        "currency": { "type": "string", "enum": ["LKR", "USD"] },
+        "invoiceDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "totalAmount": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "unpaid", "partially_paid", "overdue"] },
+        "verified": { "type": "boolean" },
+        "previewUrl": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "workspaceId", "createdByUid", "fileName", "documentType", "currency", "totalAmount", "paymentStatus", "verified"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable security and financial audit log record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "actorRole": { "type": "string", "enum": ["Owner", "Admin", "Accountant", "Member", "Viewer"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetType": { "type": "string", "maxLength": 40 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "safeMeta": { "type": "object" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "actorUid", "actorRole", "action", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Non-PII user profile metadata." },
+    "/users/{userId}/private/{docId}": { "schema": { "$ref": "#/entities/UserPrivateProfile" }, "description": "Owner-only PII profile." },
+    "/users/{userId}/memberships/{workspaceId}": { "schema": { "$ref": "#/entities/MembershipIndex" }, "description": "Authorized workspace index per user." },
+    "/users/{userId}/deletionRequests/{requestId}": { "schema": { "$ref": "#/entities/DeletionRequest" }, "description": "Account deletion requests." },
+    "/workspaces/{workspaceId}": { "schema": { "$ref": "#/entities/Workspace" }, "description": "Top-level multi-tenant workspace." },
+    "/workspaces/{workspaceId}/members/{memberUid}": { "schema": { "$ref": "#/entities/WorkspaceMember" }, "description": "Authoritative RBAC membership records." },
+    "/workspaces/{workspaceId}/invitations/{inviteId}": { "schema": { "$ref": "#/entities/WorkspaceInvitation" }, "description": "Token-hashed expiring workspace invitations." },
+    "/workspaces/{workspaceId}/vendors/{vendorId}": { "schema": { "$ref": "#/entities/Vendor" }, "description": "Workspace-scoped vendor directory." },
+    "/workspaces/{workspaceId}/documents/{documentId}": { "schema": { "$ref": "#/entities/FinancialDocument" }, "description": "Workspace-scoped invoices and receipts." },
+    "/workspaces/{workspaceId}/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLogEntry" }, "description": "Immutable workspace audit trail." }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "BILLWISE AI",
+  "description": "Every Receipt. Every Detail. Intelligently Organised. AI-powered invoice and receipt management SaaS workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

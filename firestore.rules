@@ -1,0 +1,866 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Core Auth & RBAC Helpers
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function memberPath(wsId, uid) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/members/$(uid);
+    }
+
+    function docPath(wsId, docId) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/documents/$(docId);
+    }
+
+    function isWsMember(wsId) {
+      return isSignedIn() && isValidId(wsId) && exists(memberPath(wsId, request.auth.uid));
+    }
+
+    function isWsMemberAfter(wsId) {
+      return isSignedIn() && isValidId(wsId) && existsAfter(memberPath(wsId, request.auth.uid));
+    }
+
+    function wsRole(wsId) {
+      return get(memberPath(wsId, request.auth.uid)).data.role;
+    }
+
+    function wsRoleAfter(wsId) {
+      return getAfter(memberPath(wsId, request.auth.uid)).data.role;
+    }
+
+    function hasWsRole(wsId, allowedRoles) {
+      return isWsMember(wsId) && wsRole(wsId) in allowedRoles;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    }
+
+    // ------------------------------------------------------------------
+    // Field Validation Helpers
+    // ------------------------------------------------------------------
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptEmail(data, key) {
+      return !(key in data)
+        || data[key] == null
+        || data[key] == ''
+        || (data[key] is string && data[key].size() <= 254 && data[key].matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'));
+    }
+
+    function isOptIsoDate(data, key) {
+      return !(key in data)
+        || data[key] == null
+        || data[key] == ''
+        || (data[key] is string && data[key].size() <= 32 && data[key].matches('^\\d{4}-\\d{2}-\\d{2}$'));
+    }
+
+    function isOptNumber(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isOptMap(data, key, maxKeys) {
+      return !(key in data) || data[key] == null || (data[key] is map && data[key].size() <= maxKeys);
+    }
+
+    function isValidRole(val) {
+      return val in ['Owner', 'Admin', 'Accountant', 'Member', 'Viewer'];
+    }
+
+    function isValidInviteRole(val) {
+      return val in ['Admin', 'Accountant', 'Member', 'Viewer'];
+    }
+
+    function isValidCategory(val) {
+      return val in [
+        'Food & Dining',
+        'Transportation',
+        'Office Supplies',
+        'Software & Technology',
+        'Utilities',
+        'Healthcare',
+        'Travel',
+        'Marketing',
+        'Education',
+        'Equipment',
+        'Other'
+      ];
+    }
+
+    function isValidCurrency(val) {
+      return val in ['LKR', 'USD'];
+    }
+
+    function isValidPaymentStatus(val) {
+      return val in ['paid', 'unpaid', 'partially_paid', 'overdue'];
+    }
+
+    function isValidPaymentMethod(val) {
+      return val in [
+        'Bank Transfer',
+        'Credit Card',
+        'Debit Card',
+        'Cash',
+        'Corporate Card',
+        'Online Payment'
+      ];
+    }
+
+    function isValidClassification(val) {
+      return val in ['invoice', 'receipt', 'credit_note', 'purchase_order', 'other', 'unknown'];
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Blueprint Validators (no existing()/diff() inside helpers)
+    // ------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isOptString(data, 'avatarUrl', 1000)
+        && data.role in ['Owner', 'Finance Manager', 'Accountant', 'Member']
+        && isOptString(data, 'timezone', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isOptString(data, 'phone', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidCurrency(data.baseCurrency)
+        && data.dateFormat in ['YYYY-MM-DD', 'DD/MM/YYYY', 'MMM DD, YYYY']
+        && data.autoDetectCurrency is bool
+        && data.requireVerificationBeforeExport is bool
+        && isOptMap(data, 'businessProfile', 12)
+        && isOptMap(data, 'notifications', 10)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMembershipIndex(data, userId, wsId) {
+      return data.userId == userId
+        && data.workspaceId == wsId
+        && isValidId(data.workspaceId)
+        && isValidRole(data.role)
+        && data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 120
+        && data.mode in ['business', 'individual']
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeletionRequest(data, userId, reqId) {
+      return data.id == reqId
+        && isValidId(data.id)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptString(data, 'reason', 500)
+        && data.status == 'requested'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkspace(data, wsId) {
+      return data.id == wsId
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.mode in ['business', 'individual']
+        && data.planName in ['Starter', 'Growth', 'Enterprise']
+        && isOptString(data, 'planPriceLabel', 60)
+        && data.monthlyDocsLimit is number && data.monthlyDocsLimit >= 1 && data.monthlyDocsLimit <= 1000000
+        && data.exchangeRateUsdToLkr is number && data.exchangeRateUsdToLkr > 0 && data.exchangeRateUsdToLkr <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, wsId, memberUid) {
+      return data.uid == memberUid
+        && isValidId(data.uid)
+        && data.workspaceId == wsId
+        && isValidId(data.workspaceId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && isOptString(data, 'avatarUrl', 1000)
+        && isValidRole(data.role)
+        && isOptString(data, 'inviteId', 128)
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvitation(data, wsId, inviteId) {
+      return data.id == inviteId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && isValidId(data.workspaceId)
+        && data.tokenHash is string && data.tokenHash.size() == 64 && data.tokenHash.matches('^[a-f0-9]{64}$')
+        && data.invitedEmail is string && data.invitedEmail.size() >= 3 && data.invitedEmail.size() <= 254
+        && data.invitedEmail == data.invitedEmail.lower()
+        && data.invitedEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && isValidInviteRole(data.role)
+        && data.status in ['pending', 'accepted', 'revoked', 'expired']
+        && isValidId(data.invitedByUid)
+        && data.expiresAt is timestamp
+        && data.createdAt is timestamp
+        && isOptString(data, 'acceptedByUid', 128)
+        && (!('acceptedAt' in data) || data.acceptedAt == null || data.acceptedAt is timestamp);
+    }
+
+    function isValidVendor(data, wsId, vendorId) {
+      return data.id == vendorId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && isValidId(data.workspaceId)
+        && isValidId(data.createdByUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && isOptEmail(data, 'email')
+        && isOptString(data, 'phone', 40)
+        && isOptString(data, 'address', 400)
+        && isOptString(data, 'taxId', 80)
+        && isValidCategory(data.defaultCategory)
+        && isOptString(data, 'country', 80)
+        && data.accentColor is string && data.accentColor.size() <= 20 && data.accentColor.matches('^#[0-9a-fA-F]{6}$')
+        && isOptString(data, 'website', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data, wsId, documentId) {
+      return data.id == documentId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && isValidId(data.workspaceId)
+        && isValidId(data.createdByUid)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600
+        && data.mimeType is string && data.mimeType.size() <= 100
+        && data.documentType in ['invoice', 'receipt']
+        && (!('classification' in data) || data.classification == null || isValidClassification(data.classification))
+        && isOptString(data, 'documentHash', 128)
+        && isOptString(data, 'vendorId', 128)
+        && isOptString(data, 'vendorName', 200)
+        && isOptString(data, 'vendorAddress', 500)
+        && isOptString(data, 'taxId', 80)
+        && isOptString(data, 'invoiceNumber', 120)
+        && isOptIsoDate(data, 'invoiceDate')
+        && isOptIsoDate(data, 'dueDate')
+        && isValidCurrency(data.currency)
+        && data.subtotal is number
+        && data.tax is number
+        && data.discount is number
+        && isOptNumber(data, 'serviceCharge')
+        && isOptNumber(data, 'shippingCost')
+        && data.totalAmount is number
+        && isValidPaymentStatus(data.paymentStatus)
+        && isValidPaymentMethod(data.paymentMethod)
+        && isValidCategory(data.expenseCategory)
+        && isOptBool(data, 'categoryConfirmed')
+        && (!('suggestedCategory' in data) || data.suggestedCategory == null || isValidCategory(data.suggestedCategory))
+        && (!('suggestedCategoryConfidence' in data) || data.suggestedCategoryConfidence == null || (data.suggestedCategoryConfidence is number && data.suggestedCategoryConfidence >= 0 && data.suggestedCategoryConfidence <= 100))
+        && isOptString(data, 'suggestedCategoryReason', 300)
+        && data.processingStatus in ['processed', 'pending', 'failed']
+        && data.verified is bool
+        && isOptString(data, 'verifiedAt', 40)
+        && isOptString(data, 'verifiedByUid', 128)
+        && isOptBool(data, 'rejected')
+        && data.extractionSource in ['mock_demo', 'manual', 'gemini_api']
+        && isOptString(data, 'extractionModel', 80)
+        && isOptString(data, 'extractedAt', 40)
+        && data.confidenceOverall is number && data.confidenceOverall >= 0 && data.confidenceOverall <= 100
+        && isOptMap(data, 'fieldConfidence', 20)
+        && (!('missingFields' in data) || (data.missingFields is list && data.missingFields.size() <= 20 && (data.missingFields.size() == 0 || data.missingFields[0] is string)))
+        && isOptNumber(data, 'itemCount')
+        && isOptString(data, 'previewUrl', 1000)
+        && isOptString(data, 'notes', 2000)
+        && isOptString(data, 'errorMessage', 1000)
+        && isOptString(data, 'unsupportedReason', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLineItem(data, wsId, documentId, itemId) {
+      return data.id == itemId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && data.documentId == documentId
+        && data.description is string && data.description.size() <= 400
+        && data.quantity is number
+        && data.unitPrice is number
+        && data.tax is number
+        && isOptNumber(data, 'discount')
+        && data.total is number
+        && isOptNumber(data, 'sortOrder');
+    }
+
+    function isValidExtractionHistory(data, wsId, documentId, entryId) {
+      return data.id == entryId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && data.documentId == documentId
+        && isValidId(data.createdByUid)
+        && data.source in ['gemini_api', 'mock_demo', 'manual']
+        && data.model is string && data.model.size() <= 80
+        && isValidClassification(data.classifiedType)
+        && data.overallConfidence is number && data.overallConfidence >= 0 && data.overallConfidence <= 100
+        && data.cached is bool
+        && isOptString(data, 'summary', 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivity(data, wsId, activityId) {
+      return data.id == activityId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && isValidId(data.actorUid)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptString(data, 'description', 500)
+        && data.type in ['upload', 'processed', 'verified', 'payment', 'export', 'error']
+        && isOptString(data, 'documentId', 128)
+        && data.timestamp is timestamp;
+    }
+
+    function isValidNotification(data, wsId, notificationId) {
+      return data.id == notificationId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isOptString(data, 'message', 500)
+        && data.read is bool
+        && data.severity in ['info', 'warning', 'danger', 'success']
+        && isOptString(data, 'route', 40)
+        && data.timestamp is timestamp;
+    }
+
+    function isValidAuditLog(data, wsId, logId) {
+      return data.id == logId
+        && isValidId(data.id)
+        && data.workspaceId == wsId
+        && data.actorUid == request.auth.uid
+        && isOptString(data, 'actorEmail', 254)
+        && isValidRole(data.actorRole)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 64
+        && isOptString(data, 'targetType', 40)
+        && isOptString(data, 'targetId', 128)
+        && isOptString(data, 'summary', 400)
+        && isOptMap(data, 'safeMeta', 10)
+        && data.timestamp is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // /users/{userId} — User Profile, PII, Settings, Membership Index
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'avatarUrl', 'role', 'timezone', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().role == 'Member'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'timezone', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'profile';
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'profile'
+          && incoming().keys().hasAll(['ownerId', 'email', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'email', 'phone', 'updatedAt'])
+          && isValidUserPrivateProfile(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'profile'
+          && isValidUserPrivateProfile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /settings/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'app';
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'app'
+          && incoming().keys().hasAll(['ownerId', 'baseCurrency', 'dateFormat', 'autoDetectCurrency', 'requireVerificationBeforeExport', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'baseCurrency', 'dateFormat', 'autoDetectCurrency', 'requireVerificationBeforeExport', 'businessProfile', 'notifications', 'updatedAt'])
+          && isValidUserSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'app'
+          && isValidUserSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['baseCurrency', 'dateFormat', 'autoDetectCurrency', 'requireVerificationBeforeExport', 'businessProfile', 'notifications', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Per-user authorized workspace index (atomic with /workspaces/{wsId}/members/{userId})
+      match /memberships/{wsId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(wsId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(wsId)
+          && isOwner(userId)
+          && incoming().keys().hasAll(['workspaceId', 'userId', 'role', 'workspaceName', 'mode', 'joinedAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['workspaceId', 'userId', 'role', 'workspaceName', 'mode', 'joinedAt', 'updatedAt'])
+          && isValidMembershipIndex(incoming(), userId, wsId)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(memberPath(wsId, userId))
+          && getAfter(memberPath(wsId, userId)).data.role == incoming().role;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(wsId)
+          && isValidMembershipIndex(incoming(), userId, wsId)
+          && (
+            (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'mode', 'updatedAt']))
+            || (hasWsRole(wsId, ['Owner', 'Admin']) && incoming().role == getAfter(memberPath(wsId, userId)).data.role && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']))
+          )
+          && incoming().userId == existing().userId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(wsId)
+          && (isOwner(userId) || hasWsRole(wsId, ['Owner', 'Admin']));
+      }
+
+      // Account deletion requests (append-only)
+      match /deletionRequests/{reqId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(reqId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(reqId)
+          && incoming().keys().hasAll(['id', 'ownerId', 'status', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'ownerId', 'reason', 'status', 'createdAt'])
+          && isValidDeletionRequest(incoming(), userId, reqId)
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // Legacy Phase 3 personal workspace path (read/delete owner-only for safe upgrade)
+      match /workspaces/{legacyWsId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(legacyWsId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create, update: if false;
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(legacyWsId);
+
+        match /{sub=**} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(legacyWsId);
+          allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+          allow create, update: if false;
+          allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(legacyWsId);
+        }
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // /workspaces/{wsId} — Multi-Tenant RBAC Workspaces
+    // ------------------------------------------------------------------
+    match /workspaces/{wsId} {
+      allow get: if isWsMember(wsId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(wsId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'name', 'mode', 'planName', 'monthlyDocsLimit', 'exchangeRateUsdToLkr', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'name', 'mode', 'planName', 'planPriceLabel', 'monthlyDocsLimit', 'exchangeRateUsdToLkr', 'createdAt', 'updatedAt'])
+        && isValidWorkspace(incoming(), wsId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(memberPath(wsId, request.auth.uid)).data.role == 'Owner';
+      allow update: if isVerifiedUser()
+        && isValidId(wsId)
+        && isValidWorkspace(incoming(), wsId)
+        && hasWsRole(wsId, ['Owner'])
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mode', 'exchangeRateUsdToLkr', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(wsId) && hasWsRole(wsId, ['Owner']);
+
+      // Authoritative Workspace Members (RBAC source of truth)
+      match /members/{memberUid} {
+        allow get: if isWsMember(wsId) && isValidId(memberUid);
+        allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(memberUid)
+          && incoming().keys().hasAll(['uid', 'workspaceId', 'displayName', 'email', 'role', 'joinedAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'workspaceId', 'displayName', 'email', 'avatarUrl', 'role', 'inviteId', 'joinedAt', 'updatedAt'])
+          && isValidWorkspaceMember(incoming(), wsId, memberUid)
+          && memberUid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (incoming().role == 'Owner'
+              && getAfter(/databases/$(database)/documents/workspaces/$(wsId)).data.ownerId == request.auth.uid
+              && !exists(/databases/$(database)/documents/workspaces/$(wsId)))
+            || (isValidInviteRole(incoming().role)
+              && 'inviteId' in incoming()
+              && isValidId(incoming().inviteId)
+              && get(/databases/$(database)/documents/workspaces/$(wsId)/invitations/$(incoming().inviteId)).data.status == 'pending'
+              && get(/databases/$(database)/documents/workspaces/$(wsId)/invitations/$(incoming().inviteId)).data.expiresAt > request.time
+              && get(/databases/$(database)/documents/workspaces/$(wsId)/invitations/$(incoming().inviteId)).data.invitedEmail == authEmailLower()
+              && get(/databases/$(database)/documents/workspaces/$(wsId)/invitations/$(incoming().inviteId)).data.role == incoming().role
+              && getAfter(/databases/$(database)/documents/workspaces/$(wsId)/invitations/$(incoming().inviteId)).data.status == 'accepted'
+              && getAfter(/databases/$(database)/documents/workspaces/$(wsId)/invitations/$(incoming().inviteId)).data.acceptedByUid == request.auth.uid)
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(memberUid)
+          && isValidWorkspaceMember(incoming(), wsId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && memberUid != request.auth.uid
+          && existing().role != 'Owner'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+          && (
+            (hasWsRole(wsId, ['Owner']) && isValidInviteRole(incoming().role))
+            || (hasWsRole(wsId, ['Admin'])
+              && existing().role in ['Accountant', 'Member', 'Viewer']
+              && incoming().role in ['Accountant', 'Member', 'Viewer'])
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(memberUid)
+          && existing().role != 'Owner'
+          && (
+            hasWsRole(wsId, ['Owner'])
+            || (hasWsRole(wsId, ['Admin']) && existing().role in ['Accountant', 'Member', 'Viewer'])
+            || (memberUid == request.auth.uid && isWsMember(wsId))
+          );
+      }
+
+      // Secure Expiring Invitations
+      match /invitations/{inviteId} {
+        allow get: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(inviteId)
+          && (
+            hasWsRole(wsId, ['Owner', 'Admin'])
+            || resource.data.invitedEmail == authEmailLower()
+          );
+        allow list: if isVerifiedUser()
+          && isValidId(wsId)
+          && hasWsRole(wsId, ['Owner', 'Admin'])
+          && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(inviteId)
+          && incoming().keys().hasAll(['id', 'workspaceId', 'tokenHash', 'invitedEmail', 'role', 'status', 'invitedByUid', 'expiresAt', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'workspaceId', 'tokenHash', 'invitedEmail', 'role', 'status', 'invitedByUid', 'expiresAt', 'createdAt'])
+          && isValidInvitation(incoming(), wsId, inviteId)
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().expiresAt > request.time
+          && incoming().createdAt == request.time
+          && (
+            (hasWsRole(wsId, ['Owner']) && isValidInviteRole(incoming().role))
+            || (hasWsRole(wsId, ['Admin']) && incoming().role in ['Accountant', 'Member', 'Viewer'])
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(inviteId)
+          && isValidInvitation(incoming(), wsId, inviteId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().tokenHash == existing().tokenHash
+          && incoming().invitedEmail == existing().invitedEmail
+          && incoming().role == existing().role
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().expiresAt == existing().expiresAt
+          && incoming().createdAt == existing().createdAt
+          && (
+            (hasWsRole(wsId, ['Owner', 'Admin'])
+              && existing().status == 'pending'
+              && incoming().status == 'revoked'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+            || (existing().status == 'pending'
+              && existing().expiresAt > request.time
+              && existing().invitedEmail == authEmailLower()
+              && incoming().status == 'accepted'
+              && incoming().acceptedByUid == request.auth.uid
+              && incoming().acceptedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt']))
+          );
+        allow delete: if isVerifiedUser() && isValidId(wsId) && isValidId(inviteId) && hasWsRole(wsId, ['Owner', 'Admin']);
+      }
+
+      // Workspace Vendors
+      match /vendors/{vendorId} {
+        allow get: if isWsMember(wsId) && isValidId(vendorId);
+        allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(vendorId)
+          && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant'])
+          && incoming().keys().hasAll(['id', 'workspaceId', 'createdByUid', 'name', 'defaultCategory', 'accentColor', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['id', 'workspaceId', 'createdByUid', 'name', 'email', 'phone', 'address', 'taxId', 'defaultCategory', 'country', 'accentColor', 'website', 'createdAt', 'updatedAt'])
+          && isValidVendor(incoming(), wsId, vendorId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(vendorId)
+          && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant'])
+          && isValidVendor(incoming(), wsId, vendorId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'address', 'taxId', 'defaultCategory', 'country', 'accentColor', 'website', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(wsId) && isValidId(vendorId) && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant']);
+      }
+
+      // Workspace Documents (Invoices & Receipts)
+      match /documents/{documentId} {
+        allow get: if isWsMember(wsId) && isValidId(documentId);
+        allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(documentId)
+          && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant', 'Member'])
+          && incoming().keys().hasAll([
+            'id', 'workspaceId', 'createdByUid', 'fileName', 'fileSizeBytes', 'mimeType',
+            'documentType', 'currency', 'subtotal', 'tax', 'discount', 'totalAmount',
+            'paymentStatus', 'paymentMethod', 'expenseCategory', 'processingStatus',
+            'verified', 'extractionSource', 'confidenceOverall', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'id', 'workspaceId', 'createdByUid', 'fileName', 'fileSizeBytes', 'mimeType',
+            'documentType', 'classification', 'documentHash', 'vendorId', 'vendorName',
+            'vendorAddress', 'taxId', 'invoiceNumber', 'invoiceDate', 'dueDate', 'currency',
+            'subtotal', 'tax', 'discount', 'serviceCharge', 'shippingCost', 'totalAmount',
+            'paymentStatus', 'paymentMethod', 'expenseCategory', 'categoryConfirmed',
+            'suggestedCategory', 'suggestedCategoryConfidence', 'suggestedCategoryReason',
+            'processingStatus', 'verified', 'verifiedAt', 'verifiedByUid', 'rejected',
+            'extractionSource', 'extractionModel', 'extractedAt', 'confidenceOverall',
+            'fieldConfidence', 'missingFields', 'itemCount', 'previewUrl', 'notes',
+            'errorMessage', 'unsupportedReason', 'createdAt', 'updatedAt'
+          ])
+          && isValidDocument(incoming(), wsId, documentId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(documentId)
+          && isValidDocument(incoming(), wsId, documentId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (hasWsRole(wsId, ['Owner', 'Admin', 'Accountant']) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'verifiedAt', 'verifiedByUid', 'rejected', 'processingStatus', 'notes', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentMethod', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['expenseCategory', 'categoryConfirmed', 'suggestedCategory', 'suggestedCategoryConfidence', 'suggestedCategoryReason', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'fileName', 'documentType', 'classification', 'documentHash', 'vendorId',
+                'vendorName', 'vendorAddress', 'taxId', 'invoiceNumber', 'invoiceDate',
+                'dueDate', 'currency', 'subtotal', 'tax', 'discount', 'serviceCharge',
+                'shippingCost', 'totalAmount', 'paymentStatus', 'paymentMethod',
+                'expenseCategory', 'categoryConfirmed', 'suggestedCategory',
+                'suggestedCategoryConfidence', 'suggestedCategoryReason',
+                'processingStatus', 'verified', 'verifiedAt',
+                'verifiedByUid', 'rejected', 'extractionSource', 'extractionModel',
+                'extractedAt', 'confidenceOverall', 'fieldConfidence', 'missingFields',
+                'itemCount', 'previewUrl', 'notes', 'errorMessage', 'unsupportedReason',
+                'updatedAt'
+              ])
+            ))
+            || (hasWsRole(wsId, ['Member'])
+              && existing().createdByUid == request.auth.uid
+              && incoming().verified == existing().verified
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'fileName', 'vendorName', 'vendorAddress', 'taxId', 'invoiceNumber',
+                'invoiceDate', 'dueDate', 'currency', 'subtotal', 'tax', 'discount',
+                'serviceCharge', 'shippingCost', 'totalAmount', 'paymentMethod',
+                'expenseCategory', 'categoryConfirmed', 'suggestedCategory',
+                'suggestedCategoryConfidence', 'suggestedCategoryReason',
+                'itemCount', 'notes', 'updatedAt'
+              ]))
+          );
+        allow delete: if isVerifiedUser() && isValidId(wsId) && isValidId(documentId) && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant']);
+
+        match /lineItems/{itemId} {
+          allow get: if isWsMember(wsId) && isValidId(documentId) && isValidId(itemId);
+          allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+          allow create: if isVerifiedUser()
+            && isValidId(wsId)
+            && isValidId(documentId)
+            && isValidId(itemId)
+            && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant', 'Member'])
+            && incoming().keys().hasAll(['id', 'workspaceId', 'documentId', 'description', 'quantity', 'unitPrice', 'tax', 'total'])
+            && incoming().keys().hasOnly(['id', 'workspaceId', 'documentId', 'description', 'quantity', 'unitPrice', 'tax', 'discount', 'total', 'sortOrder'])
+            && isValidLineItem(incoming(), wsId, documentId, itemId)
+            && existsAfter(docPath(wsId, documentId));
+          allow update: if isVerifiedUser()
+            && isValidId(wsId)
+            && isValidId(documentId)
+            && isValidId(itemId)
+            && incoming().keys().hasAll(['id', 'workspaceId', 'documentId', 'description', 'quantity', 'unitPrice', 'tax', 'total'])
+            && incoming().keys().hasOnly(['id', 'workspaceId', 'documentId', 'description', 'quantity', 'unitPrice', 'tax', 'discount', 'total', 'sortOrder'])
+            && isValidLineItem(incoming(), wsId, documentId, itemId)
+            && (
+              hasWsRole(wsId, ['Owner', 'Admin', 'Accountant'])
+              || (hasWsRole(wsId, ['Member']) && get(docPath(wsId, documentId)).data.createdByUid == request.auth.uid)
+            );
+          allow delete: if isVerifiedUser() && isValidId(wsId) && isValidId(documentId) && isValidId(itemId) && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant']);
+        }
+
+        // Immutable extraction history audit log
+        match /extractionHistory/{entryId} {
+          allow get: if isWsMember(wsId) && isValidId(documentId) && isValidId(entryId);
+          allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+          allow create: if isVerifiedUser()
+            && isValidId(wsId)
+            && isValidId(documentId)
+            && isValidId(entryId)
+            && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant', 'Member'])
+            && incoming().keys().hasAll(['id', 'workspaceId', 'documentId', 'createdByUid', 'source', 'model', 'classifiedType', 'overallConfidence', 'cached', 'createdAt'])
+            && incoming().keys().hasOnly(['id', 'workspaceId', 'documentId', 'createdByUid', 'source', 'model', 'classifiedType', 'overallConfidence', 'cached', 'summary', 'createdAt'])
+            && isValidExtractionHistory(incoming(), wsId, documentId, entryId)
+            && incoming().createdByUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && existsAfter(docPath(wsId, documentId));
+          allow update, delete: if false;
+        }
+      }
+
+      // Workspace Activity Feed (append-only)
+      match /activities/{activityId} {
+        allow get: if isWsMember(wsId) && isValidId(activityId);
+        allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(activityId)
+          && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant', 'Member'])
+          && incoming().keys().hasAll(['id', 'workspaceId', 'actorUid', 'title', 'type', 'timestamp'])
+          && incoming().keys().hasOnly(['id', 'workspaceId', 'actorUid', 'title', 'description', 'type', 'documentId', 'timestamp'])
+          && isValidActivity(incoming(), wsId, activityId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().timestamp == request.time;
+        allow update, delete: if false;
+      }
+
+      // Workspace Notifications
+      match /notifications/{notificationId} {
+        allow get: if isWsMember(wsId) && isValidId(notificationId);
+        allow list: if isWsMember(wsId) && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(notificationId)
+          && hasWsRole(wsId, ['Owner', 'Admin', 'Accountant', 'Member'])
+          && incoming().keys().hasAll(['id', 'workspaceId', 'title', 'read', 'severity', 'timestamp'])
+          && incoming().keys().hasOnly(['id', 'workspaceId', 'title', 'message', 'read', 'severity', 'route', 'timestamp'])
+          && isValidNotification(incoming(), wsId, notificationId)
+          && incoming().timestamp == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(notificationId)
+          && isWsMember(wsId)
+          && isValidNotification(incoming(), wsId, notificationId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().timestamp == existing().timestamp
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isVerifiedUser() && isValidId(wsId) && isValidId(notificationId) && hasWsRole(wsId, ['Owner', 'Admin']);
+      }
+
+      // Immutable Security & Financial Audit Logs (supports atomic workspace bootstrap via existsAfter/getAfter)
+      match /auditLogs/{logId} {
+        allow get: if hasWsRole(wsId, ['Owner', 'Admin', 'Accountant']) && isValidId(logId);
+        allow list: if hasWsRole(wsId, ['Owner', 'Admin', 'Accountant']) && resource.data.workspaceId == wsId;
+        allow create: if isVerifiedUser()
+          && isValidId(wsId)
+          && isValidId(logId)
+          && isWsMemberAfter(wsId)
+          && incoming().keys().hasAll(['id', 'workspaceId', 'actorUid', 'actorRole', 'action', 'timestamp'])
+          && incoming().keys().hasOnly(['id', 'workspaceId', 'actorUid', 'actorEmail', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'safeMeta', 'timestamp'])
+          && isValidAuditLog(incoming(), wsId, logId)
+          && incoming().actorRole == wsRoleAfter(wsId)
+          && incoming().timestamp == request.time;
+        allow update, delete: if false;
+      }
+    }
+  }
+}
