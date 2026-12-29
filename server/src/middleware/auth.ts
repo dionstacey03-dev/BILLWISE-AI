@@ -261,15 +261,7 @@ export function requireWorkspaceAccess(
     }
 
     authReq.workspaceRole = authorization.role;
-    return next(); catch {
-      // Fail closed: authorization infrastructure failures must never grant access.
-      return res.status(503).json({
-        error: {
-          code: 'AUTHORIZATION_UNAVAILABLE',
-          message: 'Workspace access could not be verified. Please retry shortly.',
-        },
-      });
-    }
+    return next();
   };
 }
 
