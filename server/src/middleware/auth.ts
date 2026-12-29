@@ -172,12 +172,18 @@ export function authorizeWorkspaceMembership(
     memberData.uid !== uid ||
     memberData.workspaceId !== workspaceId ||
     typeof role !== 'string' ||
-    !VALID_WORKSPACE_ROLES.includes(role as WorkspaceRole)
+    !VALID_WORKSPACE_ROLES.includes(role as WorkspaceRole) ||
+    memberData.disabled === true ||
+    memberData.revoked === true ||
+    ('status' in memberData && memberData.status !== 'active')
   ) {
     return { authorized: false, reason: 'INVALID_MEMBERSHIP' };
   }
 
-  if (role === 'Owner' && workspaceData.ownerId !== uid) {
+  if (
+    (role === 'Owner' && workspaceData.ownerId !== uid) ||
+    (workspaceData.ownerId === uid && role !== 'Owner')
+  ) {
     return { authorized: false, reason: 'OWNER_MISMATCH' };
   }
 
