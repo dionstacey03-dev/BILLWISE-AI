@@ -196,6 +196,8 @@ documentRouter.post(
 documentRouter.post(
   '/documents/reprocess',
   requireAuth,
+  requireWorkspacePermission('documentUpload'),
+  userExtractRateLimiter,
   extractRateLimiter,
   uploadSingleDocument,
   async (req: Request, res: Response) => {
