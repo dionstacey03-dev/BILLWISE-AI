@@ -6,7 +6,6 @@ import {
   assertRoleCan,
   extractBearerToken,
   extractSafeWorkspaceId,
-  extractSafeWorkspaceId,
   requireAuth,
   ROLE_PERMISSION_SET,
 } from '../server/src/middleware/auth.ts';
