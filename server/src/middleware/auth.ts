@@ -160,7 +160,12 @@ export function authorizeWorkspaceMembership(
   workspaceData: Record<string, unknown> | null,
   memberData: Record<string, unknown> | null
 ): { authorized: true; role: WorkspaceRole } | { authorized: false; reason: WorkspaceAuthorizationFailure } {
-  if (!workspaceData || workspaceData.id !== workspaceId) {
+  if (
+    !workspaceData ||
+    workspaceData.id !== workspaceId ||
+    typeof workspaceData.ownerId !== 'string' ||
+    workspaceData.ownerId.length === 0
+  ) {
     return { authorized: false, reason: 'WORKSPACE_NOT_FOUND' };
   }
   if (!memberData) {
@@ -213,39 +218,50 @@ export function requireWorkspaceAccess(
       });
     }
 
+    let workspaceData: Record<string, unknown> | null = null;
+    let memberData: Record<string, unknown> | null = null;
     try {
       const db = getAdminFirestore();
       const workspaceRef = db.collection('workspaces').doc(workspaceId);
       const memberRef = workspaceRef.collection('members').doc(uid);
       const [workspaceSnap, memberSnap] = await Promise.all([workspaceRef.get(), memberRef.get()]);
-      const authorization = authorizeWorkspaceMembership(
-        uid,
-        workspaceId,
-        workspaceSnap.exists ? (workspaceSnap.data() as Record<string, unknown>) : null,
-        memberSnap.exists ? (memberSnap.data() as Record<string, unknown>) : null
-      );
-
-      if (!authorization.authorized) {
-        return res.status(403).json({
-          error: {
-            code: 'WORKSPACE_ACCESS_DENIED',
-            message: 'You do not have access to this workspace.',
-          },
-        });
-      }
-
-      if (allowedRoles.length > 0 && !allowedRoles.includes(authorization.role)) {
-        return res.status(403).json({
-          error: {
-            code: 'INSUFFICIENT_WORKSPACE_ROLE',
-            message: 'Your workspace role does not permit this action.',
-          },
-        });
-      }
-
-      authReq.workspaceRole = authorization.role;
-      return next();
+      workspaceData = workspaceSnap.exists
+        ? (workspaceSnap.data() as Record<string, unknown>)
+        : null;
+      memberData = memberSnap.exists
+        ? (memberSnap.data() as Record<string, unknown>)
+        : null;
     } catch {
+      // Fail closed: authorization infrastructure failures must never grant access.
+      return res.status(503).json({
+        error: {
+          code: 'AUTHORIZATION_UNAVAILABLE',
+          message: 'Workspace access could not be verified. Please retry shortly.',
+        },
+      });
+    }
+
+    const authorization = authorizeWorkspaceMembership(uid, workspaceId, workspaceData, memberData);
+    if (!authorization.authorized) {
+      return res.status(403).json({
+        error: {
+          code: 'WORKSPACE_ACCESS_DENIED',
+          message: 'You do not have access to this workspace.',
+        },
+      });
+    }
+
+    if (allowedRoles.length > 0 && !allowedRoles.includes(authorization.role)) {
+      return res.status(403).json({
+        error: {
+          code: 'INSUFFICIENT_WORKSPACE_ROLE',
+          message: 'Your workspace role does not permit this action.',
+        },
+      });
+    }
+
+    authReq.workspaceRole = authorization.role;
+    return next(); catch {
       // Fail closed: authorization infrastructure failures must never grant access.
       return res.status(503).json({
         error: {
