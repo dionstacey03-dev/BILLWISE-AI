@@ -51,6 +51,24 @@ describe('authorizeWorkspaceMembership', () => {
     );
   });
 
+  it('rejects a workspace owner whose stored member role is not Owner', () => {
+    assert.deepEqual(
+      authorizeWorkspaceMembership('owner-1', 'ws-alpha', workspace, member('owner-1', 'Member')),
+      { authorized: false, reason: 'OWNER_MISMATCH' }
+    );
+  });
+
+  it('rejects explicitly disabled or revoked membership records', () => {
+    assert.deepEqual(
+      authorizeWorkspaceMembership('alice', 'ws-alpha', workspace, { ...member('alice', 'Member'), disabled: true }),
+      { authorized: false, reason: 'INVALID_MEMBERSHIP' }
+    );
+    assert.deepEqual(
+      authorizeWorkspaceMembership('alice', 'ws-alpha', workspace, { ...member('alice', 'Member'), status: 'revoked' }),
+      { authorized: false, reason: 'INVALID_MEMBERSHIP' }
+    );
+  });
+
   it('rejects a missing workspace record', () => {
     assert.deepEqual(
       authorizeWorkspaceMembership('alice', 'ws-alpha', null, member('alice', 'Member')),
