@@ -1,6 +1,8 @@
 import { Router, type Request, type Response } from 'express';
 import {
   requireAuth,
+  requireWorkspaceAccess,
+  requireWorkspacePermission,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import {
@@ -35,6 +37,27 @@ const extractRateLimiter = createRateLimiter({
   maxRequests: 20,
   keyFn: userWorkspaceKey('extract'),
   message: 'AI extraction rate limit reached for this workspace. Please wait a minute and retry.',
+});
+
+const userExtractRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 30,
+  keyFn: (req) => `extract-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
+  message: 'Your account has reached its document extraction limit. Please wait before retrying.',
+});
+
+const userClassifyRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  keyFn: (req) => `classify-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
+  message: 'Your account has reached its classification limit. Please wait before retrying.',
+});
+
+const userExportRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 30,
+  keyFn: (req) => `export-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
+  message: 'Your account has reached its export authorization limit. Please wait before retrying.',
 });
 
 const classifyRateLimiter = createRateLimiter({
@@ -112,6 +135,8 @@ documentRouter.get('/auth/session', requireAuth, (req: Request, res: Response) =
 documentRouter.post(
   '/exports/authorize',
   requireAuth,
+  requireWorkspacePermission('exportData'),
+  userExportRateLimiter,
   exportRateLimiter,
   (req: Request, res: Response) => {
     const format = typeof req.body?.format === 'string' ? req.body.format.toLowerCase() : 'csv';
@@ -132,6 +157,8 @@ documentRouter.post(
 documentRouter.post(
   '/documents/extract',
   requireAuth,
+  requireWorkspacePermission('documentUpload'),
+  userExtractRateLimiter,
   extractRateLimiter,
   uploadSingleDocument,
   async (req: Request, res: Response) => {
@@ -206,6 +233,8 @@ documentRouter.post(
 documentRouter.post(
   '/documents/classify',
   requireAuth,
+  requireWorkspacePermission('documentUpload'),
+  userClassifyRateLimiter,
   classifyRateLimiter,
   uploadSingleDocument,
   async (req: Request, res: Response) => {
@@ -236,6 +265,8 @@ documentRouter.post(
 documentRouter.post(
   '/documents/validate',
   requireAuth,
+  requireWorkspaceAccess(),
+  userClassifyRateLimiter,
   classifyRateLimiter,
   (req: Request, res: Response) => {
     try {
