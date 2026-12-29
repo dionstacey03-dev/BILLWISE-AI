@@ -44,17 +44,52 @@ function getAdminFirestore() {
 }
 
 /**
- * Cryptographically verifies the Firebase ID token sent via Authorization: Bearer <token>.
- * Uses zero-IAM signature verification so it works safely on all Firebase project tiers.
+ * Cryptographically verifies the Firebase ID token and checks whether the user or token has been revoked.
+ * Revocation checking requires the backend runtime service account to have the required Firebase Authentication Admin permissions.
  */
 export async function verifyBearerToken(token: string): Promise<AuthenticatedUser> {
-  const decoded: DecodedIdToken = await getAdminAuth().verifyIdToken(token);
+  const decoded: DecodedIdToken = await getAdminAuth().verifyIdToken(token, true);
   return {
     uid: decoded.uid,
     email: typeof decoded.email === 'string' ? decoded.email : null,
     emailVerified: decoded.email_verified === true,
     authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : 0,
     name: typeof decoded.name === 'string' ? decoded.name : null,
+  };
+}
+
+export function mapFirebaseAuthFailure(err: unknown): {
+  status: 401;
+  code: 'TOKEN_EXPIRED' | 'TOKEN_REVOKED' | 'USER_DISABLED' | 'INVALID_TOKEN';
+  message: string;
+} {
+  const firebaseCode =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+  if (firebaseCode.includes('revoked')) {
+    return {
+      status: 401,
+      code: 'TOKEN_REVOKED',
+      message: 'Your session is no longer valid. Please sign in again.',
+    };
+  }
+  if (firebaseCode.includes('user-disabled')) {
+    return {
+      status: 401,
+      code: 'USER_DISABLED',
+      message: 'This account is disabled. Contact your workspace administrator.',
+    };
+  }
+  if (firebaseCode.includes('expired')) {
+    return {
+      status: 401,
+      code: 'TOKEN_EXPIRED',
+      message: 'Your session has expired. Please sign in again.',
+    };
+  }
+  return {
+    status: 401,
+    code: 'INVALID_TOKEN',
+    message: 'Invalid authentication credentials. Please sign in again.',
   };
 }
 
@@ -88,15 +123,11 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   try {
     authUser = await verifyBearerToken(token);
   } catch (err) {
-    const code =
-      err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
-    const isExpired = code.includes('expired');
-    return res.status(401).json({
+    const failure = mapFirebaseAuthFailure(err);
+    return res.status(failure.status).json({
       error: {
-        code: isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN',
-        message: isExpired
-          ? 'Your session has expired. Please sign in again.'
-          : 'Invalid authentication credentials. Please sign in again.',
+        code: failure.code,
+        message: failure.message,
       },
     });
   }
