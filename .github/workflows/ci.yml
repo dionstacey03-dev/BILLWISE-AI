@@ -34,6 +34,8 @@ jobs:
 
       - name: Automated tests
         run: bun run test
+        env:
+          NODE_ENV: test
 
       - name: Production build
         run: bun run build
