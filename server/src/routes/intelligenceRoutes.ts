@@ -279,7 +279,13 @@ intelligenceRouter.post(
   }
 );
 
-intelligenceRouter.get('/usage', requireAuth, requireWorkspaceAccess(), (req: Request, res: Response) => {
+intelligenceRouter.get(
+  '/usage',
+  requireAuth,
+  requireWorkspaceAccess(),
+  userInsightLimiter,
+  insightLimiter,
+  (req: Request, res: Response) => {
   const authReq = req as AuthenticatedRequest;
   return res.json({
     success: true,
