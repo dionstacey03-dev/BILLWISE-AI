@@ -6,6 +6,7 @@ import {
   assertRoleCan,
   extractBearerToken,
   extractSafeWorkspaceId,
+  extractSafeWorkspaceId,
   requireAuth,
   ROLE_PERMISSION_SET,
 } from '../server/src/middleware/auth.ts';
@@ -53,6 +54,10 @@ describe('Backend Auth Middleware & Token Extraction', () => {
     assert.equal(extractSafeWorkspaceId(mockReq({ 'x-workspace-id': '../etc/passwd' })), undefined);
     assert.equal(extractSafeWorkspaceId(mockReq({ 'x-workspace-id': 'ws/sub/path' })), undefined);
     assert.equal(extractSafeWorkspaceId(mockReq({ 'x-workspace-id': 'a'.repeat(129) })), undefined);
+  });
+
+  it('does not accept a workspace selector from an untrusted request body', () => {
+    assert.equal(extractSafeWorkspaceId(mockReq({}, { workspaceId: 'ws_alpha-123' })), undefined);
   });
 
   it('returns 401 UNAUTHENTICATED when Authorization header is missing', async () => {
