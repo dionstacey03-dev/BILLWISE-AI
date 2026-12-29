@@ -22,6 +22,12 @@ The server does not accept a workspace ID from the request body. Authorization f
 - Financial intelligence, validation, and usage: any verified workspace member.
 - Session and health endpoints retain their existing authentication/public behavior.
 
+## Firebase Admin runtime permissions
+
+Workspace authorization uses the Firebase Admin SDK to read Firestore membership documents. The backend runtime must use Application Default Credentials and its runtime service account must have the minimum required Firestore IAM access (typically `roles/datastore.user`) on the Firebase project. Token signature verification alone does not grant Firestore data access.
+
+For Cloud Run, assign the role to the service account attached to the service. Do not commit service-account JSON files or expose private keys in frontend configuration. If the runtime lacks credentials or IAM permission, protected workspace endpoints intentionally fail closed with `503 AUTHORIZATION_UNAVAILABLE`.
+
 ## Rate limits
 
 Workspace-scoped rate limits remain in place. Additional per-user, per-endpoint limits prevent users from multiplying their allowance by switching between workspaces.
