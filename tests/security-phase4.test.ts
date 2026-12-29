@@ -6,6 +6,7 @@ import {
   assertRoleCan,
   extractBearerToken,
   extractSafeWorkspaceId,
+  mapFirebaseAuthFailure,
   requireAuth,
   ROLE_PERMISSION_SET,
 } from '../server/src/middleware/auth.ts';
@@ -57,6 +58,14 @@ describe('Backend Auth Middleware & Token Extraction', () => {
 
   it('does not accept a workspace selector from an untrusted request body', () => {
     assert.equal(extractSafeWorkspaceId(mockReq({}, { workspaceId: 'ws_alpha-123' })), undefined);
+  });
+
+  it('returns safe, distinct failures for revoked, disabled, and expired Firebase sessions', () => {
+    assert.equal(mapFirebaseAuthFailure({ code: 'auth/id-token-revoked' }).code, 'TOKEN_REVOKED');
+    assert.equal(mapFirebaseAuthFailure({ code: 'auth/user-disabled' }).code, 'USER_DISABLED');
+    assert.equal(mapFirebaseAuthFailure({ code: 'auth/id-token-expired' }).code, 'TOKEN_EXPIRED');
+    assert.equal(mapFirebaseAuthFailure({ code: 'auth/invalid-id-token' }).code, 'INVALID_TOKEN');
+    assert.doesNotMatch(JSON.stringify(mapFirebaseAuthFailure(new Error('private details'))), /private details/);
   });
 
   it('returns 401 UNAUTHENTICATED when Authorization header is missing', async () => {
