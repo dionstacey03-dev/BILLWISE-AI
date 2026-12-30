@@ -20,16 +20,17 @@ describe('Upstash distributed upload concurrency store', () => {
     assert.ok(lease);
     const acquireCommand = JSON.parse(requests[0]) as string[];
     assert.equal(acquireCommand[0], 'EVAL');
+    assert.match(acquireCommand[1], /TIME/);
     assert.match(acquireCommand[1], /ZREMRANGEBYSCORE/);
     assert.match(acquireCommand[1], /ZCARD/);
     assert.match(acquireCommand[1], /ZADD/);
-    assert.equal(acquireCommand[5], '4');
-    assert.equal(acquireCommand[8], '120000');
+    assert.equal(acquireCommand[4], '4');
+    assert.equal(acquireCommand[5], '120000');
 
     await lease.release();
     const releaseCommand = JSON.parse(requests[1]) as string[];
     assert.match(releaseCommand[1], /ZREM/);
-    assert.equal(releaseCommand[4], acquireCommand[7]);
+    assert.equal(releaseCommand[4], acquireCommand[6]);
   });
 
   it('returns null when the global capacity is exhausted', async () => {
