@@ -23,7 +23,7 @@ describe('Upstash distributed rate-limit store', () => {
     assert.equal(command[0], 'EVAL');
     assert.match(command[1], /INCR/);
     assert.match(command[1], /PEXPIRE/);
-    assert.match(command[3], /^[a-f0-9]{64}$/);
+    assert.match(command[3], /^billwise:rate-limit:[a-f0-9]{64}$/);
     assert.equal(command[3].includes('private-id'), false);
     assert.deepEqual(result, { allowed: true, remaining: 7, retryAfterSeconds: 42 });
   });
