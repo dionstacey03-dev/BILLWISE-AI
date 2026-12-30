@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS financial_documents (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (workspace_id, id),
-  FOREIGN KEY (workspace_id, vendor_id) REFERENCES vendors(workspace_id, id) ON DELETE SET NULL
+  FOREIGN KEY (workspace_id, vendor_id) REFERENCES vendors(workspace_id, id) ON DELETE SET NULL (vendor_id)
 );
 CREATE INDEX IF NOT EXISTS idx_documents_workspace_date ON financial_documents(workspace_id, invoice_date DESC NULLS LAST);
 CREATE INDEX IF NOT EXISTS idx_documents_workspace_status ON financial_documents(workspace_id, processing_status, payment_status);
@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS activity_events (
   event_type text NOT NULL CHECK (event_type IN ('upload', 'processed', 'verified', 'payment', 'export', 'error')),
   document_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (workspace_id, document_id) REFERENCES financial_documents(workspace_id, id) ON DELETE SET NULL
+  FOREIGN KEY (workspace_id, document_id) REFERENCES financial_documents(workspace_id, id) ON DELETE SET NULL (document_id)
 );
 CREATE INDEX IF NOT EXISTS idx_activity_workspace_created ON activity_events(workspace_id, created_at DESC);
 
