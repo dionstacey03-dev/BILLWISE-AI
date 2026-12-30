@@ -2,18 +2,9 @@
 
 ## Backend workspace authorization
 
-Protected workspace operations require both:
-1. A valid Firebase ID token with a verified email address.
-2. A matching workspace ID in the `X-Workspace-Id` request header.
+Protected workspace operations require a valid Firebase ID token with a verified email address and a matching workspace ID in the `X-Workspace-Id` request header. The header is only a selector. It does not grant access. The API reads the workspace and authenticated user's authoritative member document from `workspaces/{workspaceId}` and `workspaces/{workspaceId}/members/{uid}`.
 
-The header is only a selector. It does not grant access. The API reads the workspace and the authenticated user's authoritative member document from the configured Firestore database:
-
-- `workspaces/{workspaceId}`
-- `workspaces/{workspaceId}/members/{uid}`
-
-The member document must match both the authenticated UID and requested workspace ID and contain one of the supported roles: Owner, Admin, Accountant, Member, or Viewer. An Owner membership must also match the workspace's `ownerId`. Missing or invalid membership fails closed.
-
-The server does not accept a workspace ID from the request body. Authorization failures return a generic workspace access denial to avoid disclosing whether another tenant exists. If Firestore cannot be reached, the API returns `503 AUTHORIZATION_UNAVAILABLE` and does not continue.
+The member document must match both the authenticated UID and requested workspace ID and contain one of the supported roles: Owner, Admin, Accountant, Member, or Viewer. An Owner membership must also match the workspace's `ownerId`. Missing or invalid membership fails closed. The server does not accept a workspace ID from the request body. If Firestore cannot be reached, the API returns `503 AUTHORIZATION_UNAVAILABLE` and does not continue.
 
 ## Route permissions
 
@@ -24,24 +15,26 @@ The server does not accept a workspace ID from the request body. Authorization f
 
 ## Firebase Admin runtime permissions
 
-Workspace authorization uses the Firebase Admin SDK to read Firestore membership documents. The backend runtime must use Application Default Credentials and its runtime service account must have the minimum required Firestore IAM access (typically `roles/datastore.user`) on the Firebase project. Token signature verification alone does not grant Firestore data access.
-
-For Cloud Run, assign the role to the service account attached to the service. Do not commit service-account JSON files or expose private keys in frontend configuration. If the runtime lacks credentials or IAM permission, protected workspace endpoints intentionally fail closed with `503 AUTHORIZATION_UNAVAILABLE`.
+Workspace authorization uses Firebase Admin SDK and Application Default Credentials. The backend service account needs minimum Firestore IAM access (typically `roles/datastore.user`) and Firebase Authentication Admin permissions for token revocation checks. Do not commit service-account JSON files or expose private keys in frontend configuration. Authorization infrastructure failures fail closed.
 
 ## HTTP and resource-exhaustion protections
 
-- Firebase ID tokens are checked for revocation and disabled accounts, not only signature and expiry.
+- Firebase ID tokens are checked for revocation and disabled accounts.
 - JSON request bodies are capped at 256 KB; oversized payloads receive a controlled 413 response.
 - Financial API responses carry `Cache-Control: no-store` and related no-cache headers.
 - Browser-facing responses include content-type, framing, referrer, and cross-origin resource policy headers. HSTS is emitted only for secure production requests.
 - HTTP header and request timeouts are explicitly bounded.
-- Document extraction, reprocessing, and classification share a per-process concurrency cap of four in-flight uploads. Excess requests receive a retryable 503 response.
+- Document extraction, reprocessing, and classification share a per-process concurrency cap of four in-flight uploads. This remains an instance-local guard; configure Cloud Run instance and concurrency limits as a second layer.
 
-## Rate limits
+## Distributed rate limits
 
-Workspace-scoped rate limits remain in place. Additional per-user, per-endpoint limits prevent users from multiplying their allowance by switching between workspaces.
+Rate limiters use bounded in-memory buckets when Redis is not configured. For multi-instance production deployments, set both `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` to enable atomic shared fixed-window counters across instances. The implementation uses a Redis Lua script to increment and set expiry atomically, hashes limiter keys before sending them to Redis, and fails closed with `503 RATE_LIMIT_STORE_UNAVAILABLE` if Redis is configured but unreachable. Do not silently remove either secret to bypass a Redis outage. Store the token in the deployment secret manager, never in source control.
 
-These in-memory limits are process-local. Multi-instance production deployments should use a shared rate-limit store (for example Redis) before relying on them as a global quota.
+The distributed rate limiter does not make upload concurrency global. A shared distributed semaphore or queue is still required for global in-flight upload coordination.
+
+## Security observability
+
+Authentication, workspace-access, and rate-limit security events are emitted as structured JSON to stdout for Cloud Logging ingestion. Events contain timestamps, route, safe reason codes, and HTTP status only; tokens, request bodies, email addresses, and raw user/workspace IDs are intentionally excluded. Configure Cloud Logging alert policies for sustained authentication failures, workspace denials, rate-limit spikes, and Redis protection-store outages. Retain logs according to the organisation's financial-data retention policy.
 
 ## Verification
 
@@ -56,11 +49,14 @@ bun run build
 
 The Firebase Rules Emulator suite requires the Firestore/Auth emulators and Java runtime; a skipped emulator suite is not evidence that the rules passed.
 
-## Operational notes
+## Operational rollout checklist
 
-- Keep Firebase Admin credentials and Gemini API keys server-side.
-- Revocation checks require the Cloud Run service account to have the Firebase Authentication Admin permissions needed to read user/token state; verify this in staging before rollout.
-- The upload concurrency cap is not a distributed lock and does not replace Cloud Run instance/concurrency configuration or a shared quota service.
-- Do not deploy authorization changes until CI and a staging smoke test pass.
-- Review any changes to workspace membership schema together with this middleware.
-- Firestore Admin SDK bypasses client security rules, so every server-side read or write must be authorized explicitly.
+1. Provision an Upstash Redis database in the same region or nearest supported region to the API.
+2. Add the REST URL and token to the backend secret manager; never expose them to the frontend.
+3. Verify the service account's Firestore and Firebase Auth permissions in staging.
+4. Trigger test authentication failures and rate-limit events, then confirm structured entries and alert policies in Cloud Logging.
+5. Load-test multi-instance rate limits and tune quotas before production rollout.
+6. Keep Cloud Run concurrency and instance caps configured; Redis rate limits do not replace upload concurrency controls.
+7. Do not deploy authorization changes until CI and a staging smoke test pass.
+
+Firestore Admin SDK bypasses client security rules, so every server-side read or write must be authorized explicitly.
