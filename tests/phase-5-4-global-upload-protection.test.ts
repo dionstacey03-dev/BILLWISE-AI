@@ -24,7 +24,7 @@ describe('Upstash distributed upload concurrency store', () => {
     assert.match(acquireCommand[1], /ZCARD/);
     assert.match(acquireCommand[1], /ZADD/);
     assert.equal(acquireCommand[5], '4');
-    assert.equal(acquireCommand[7], '120000');
+    assert.equal(acquireCommand[8], '120000');
 
     await lease.release();
     const releaseCommand = JSON.parse(requests[1]) as string[];
