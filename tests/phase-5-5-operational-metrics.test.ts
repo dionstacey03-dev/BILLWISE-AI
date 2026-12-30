@@ -37,6 +37,27 @@ describe('Operational request metrics', () => {
     });
   });
 
+  it('emits privacy-minimised structured events for slow and failed API responses', () => {
+    let now = 1;
+    const events: Record<string, unknown>[] = [];
+    const metrics = createRequestMetrics({ slowRequestMs: 50, now: () => now, log: (entry) => events.push(entry) });
+    const req = { method: 'POST', path: '/api/workspaces/private-workspace/documents?token=secret' };
+    const res = Object.assign(new EventEmitter(), { statusCode: 500 });
+    metrics.middleware(req as never, res as never, () => undefined);
+    now = 100;
+    res.emit('finish');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].event, 'api_server_error');
+    assert.equal(events[0].severity, 'ERROR');
+    assert.equal(events[0].durationMs, 99);
+    assert.equal(JSON.stringify(events[0]).includes('private-workspace'), false);
+    assert.equal(JSON.stringify(events[0]).includes('secret'), false);
+  });
+
+  it('rejects an invalid slow-request threshold', () => {
+    assert.throws(() => createRequestMetrics({ slowRequestMs: Number.NaN }), /non-negative number/);
+  });
+
   it('does not count non-API requests', () => {
     const metrics = createRequestMetrics({ now: () => 10 });
     const req = { method: 'GET', path: '/assets/app.js' };
