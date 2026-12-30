@@ -35,7 +35,7 @@ const ACQUIRE_CONCURRENCY_SCRIPT = [
   "redis.call('ZADD', KEYS[1], 'NX', now + tonumber(ARGV[2]), ARGV[3])",
   "redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]) + 1000)",
   "return 1",
-].join('\\n');
+].join('\n');
 
 const RELEASE_CONCURRENCY_SCRIPT = [
   "local removed = redis.call('ZREM', KEYS[1], ARGV[1])",
