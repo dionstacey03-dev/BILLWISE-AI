@@ -28,12 +28,14 @@ const RATE_LIMIT_SCRIPT = [
 ].join('\n');
 
 const ACQUIRE_CONCURRENCY_SCRIPT = [
-  "redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])",
-  "if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end",
-  "redis.call('ZADD', KEYS[1], 'NX', ARGV[3], ARGV[4])",
-  "redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[5]) + 1000)",
+  "local time = redis.call('TIME')",
+  "local now = (tonumber(time[1]) * 1000) + math.floor(tonumber(time[2]) / 1000)",
+  "redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)",
+  "if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end",
+  "redis.call('ZADD', KEYS[1], 'NX', now + tonumber(ARGV[2]), ARGV[3])",
+  "redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]) + 1000)",
   "return 1",
-].join('\n');
+].join('\\n');
 
 const RELEASE_CONCURRENCY_SCRIPT = [
   "local removed = redis.call('ZREM', KEYS[1], ARGV[1])",
