@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createRateLimiter } from './server/src/middleware/uploadValidation.ts';
 import { createSecurityHeadersMiddleware } from './server/src/middleware/securityHeaders.ts';
 import { createSecurityAuditMiddleware } from './server/src/middleware/securityObservability.ts';
+import { createRequestMetrics } from './server/src/middleware/operationalMetrics.ts';
 import { documentRouter } from './server/src/routes/documentRoutes.ts';
 import { intelligenceRouter } from './server/src/routes/intelligenceRoutes.ts';
 
@@ -23,6 +24,8 @@ async function startServer() {
 
   app.use(createSecurityHeadersMiddleware({ isProduction }));
   app.use(createSecurityAuditMiddleware());
+  const requestMetrics = createRequestMetrics({ slowRequestMs: Number(process.env.API_SLOW_REQUEST_MS || 2_000) });
+  app.use(requestMetrics.middleware);
 
   app.use((_req, res, next) => {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
