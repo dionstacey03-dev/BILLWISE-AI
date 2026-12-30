@@ -30,7 +30,16 @@ Workspace authorization uses Firebase Admin SDK and Application Default Credenti
 
 Rate limiters use bounded in-memory buckets when Redis is not configured. For multi-instance production deployments, set both `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` to enable atomic shared fixed-window counters across instances. The implementation uses a Redis Lua script to increment and set expiry atomically, hashes limiter keys before sending them to Redis, and fails closed with `503 RATE_LIMIT_STORE_UNAVAILABLE` if Redis is configured but unreachable. Do not silently remove either secret to bypass a Redis outage. Store the token in the deployment secret manager, never in source control.
 
-The distributed rate limiter does not make upload concurrency global. A shared distributed semaphore or queue is still required for global in-flight upload coordination.
+Document extraction, reprocessing, and classification use a shared Redis concurrency lease when both Redis settings are configured. Lease acquisition is atomic across instances using a Redis sorted set; expired leases are pruned during acquisition and response completion or client disconnect releases the lease. A ten-minute lease expiry recovers capacity after an instance crash. If Redis is configured but unavailable, upload processing fails closed with `503 UPLOAD_COORDINATION_UNAVAILABLE`. If Redis is not configured, the existing bounded per-instance concurrency limiter remains active; `/api/health` reports `uploadConcurrency: instance_local` rather than `shared_redis`. The global limit is four concurrent document-processing requests across all instances. Tune this limit and lease duration against observed Gemini processing times before production rollout.
+
+## Global upload protection and staging readiness
+
+- The shared upload semaphore uses the same Upstash REST URL and token as distributed rate limiting.
+- Redis Lua scripts make lease acquisition and release atomic. Lease keys use a fixed service scope, not user or workspace identifiers.
+- Leases expire after ten minutes to recover capacity if a process crashes before releasing a lease. Normal completion and client disconnect release capacity immediately.
+- The API health response identifies whether upload concurrency is `shared_redis` or `instance_local`; it does not expose Redis hostnames or credentials.
+- Run `STAGING_BASE_URL=https://your-staging-api.example REQUIRE_SHARED_UPLOAD_CONCURRENCY=true bun run smoke:staging` after deploying to staging. The script checks the API health response and expected backend metadata (it does not perform a live Firestore connectivity test) and, when required, confirms shared Redis coordination is active. It sends no credentials and does not mutate data.
+- A passing CI build is not a substitute for staging verification. Do not enable production traffic until staging smoke checks, Redis failure behaviour, and multi-instance load tests pass.
 
 ## Security observability
 
@@ -55,8 +64,9 @@ The Firebase Rules Emulator suite requires the Firestore/Auth emulators and Java
 2. Add the REST URL and token to the backend secret manager; never expose them to the frontend.
 3. Verify the service account's Firestore and Firebase Auth permissions in staging.
 4. Trigger test authentication failures and rate-limit events, then confirm structured entries and alert policies in Cloud Logging.
-5. Load-test multi-instance rate limits and tune quotas before production rollout.
-6. Keep Cloud Run concurrency and instance caps configured; Redis rate limits do not replace upload concurrency controls.
-7. Do not deploy authorization changes until CI and a staging smoke test pass.
+5. Load-test multi-instance rate limits and upload concurrency; tune quotas, the global four-request cap, and lease duration before production rollout.
+6. Run the staging smoke test with `REQUIRE_SHARED_UPLOAD_CONCURRENCY=true` and verify Redis-outage behaviour returns a controlled 503.
+7. Keep Cloud Run instance and request concurrency caps configured as a secondary resource-exhaustion boundary.
+8. Do not deploy authorization changes until CI, staging smoke checks, and multi-instance load tests pass.
 
 Firestore Admin SDK bypasses client security rules, so every server-side read or write must be authorized explicitly.

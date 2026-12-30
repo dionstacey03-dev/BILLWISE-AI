@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
-import { createConfiguredRateLimitStore } from './rateLimitStore.ts';
+import { createConfiguredConcurrencyStore, createConfiguredRateLimitStore, type UpstashConcurrencyStore } from './rateLimitStore.ts';
 import { recordSecurityEvent } from './securityObservability.ts';
 
 export const SUPPORTED_MIME_TYPES = [
@@ -172,6 +172,60 @@ export function createConcurrencyLimiter(options: { maxConcurrent: number; retry
     };
     res.once('finish', release);
     res.once('close', release);
+    return next();
+  };
+}
+
+export function createGlobalConcurrencyLimiter(options: {
+  maxConcurrent: number;
+  leaseMs: number;
+  retryAfterSeconds?: number;
+  store?: UpstashConcurrencyStore | null;
+  scope?: string;
+}) {
+  if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent <= 0) throw new Error('Concurrency limit must be a positive integer.');
+  if (!Number.isInteger(options.leaseMs) || options.leaseMs <= 0) throw new Error('Concurrency lease must be a positive integer.');
+  const retryAfterSeconds = options.retryAfterSeconds ?? 5;
+  if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds <= 0) throw new Error('Concurrency retryAfterSeconds must be a positive integer.');
+  const store = options.store === undefined ? createConfiguredConcurrencyStore() : options.store;
+  const localLimiter = createConcurrencyLimiter({ maxConcurrent: options.maxConcurrent, retryAfterSeconds });
+  if (!store) return localLimiter;
+
+  return async (req: Request, res: Response, next: NextFunction) => {
+    let lease;
+    try {
+      lease = await store.acquire(options.scope ?? 'document-processing', options.maxConcurrent, options.leaseMs);
+    } catch {
+      recordSecurityEvent('upload_coordination_unavailable', { route: req.path, reason: 'redis_lease_acquire_failed', status: 503 });
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(503).json({
+        error: { code: 'UPLOAD_COORDINATION_UNAVAILABLE', message: 'Shared upload protection is temporarily unavailable. Please retry shortly.', retryable: true },
+      });
+    }
+
+    if (!lease) {
+      recordSecurityEvent('upload_concurrency_exceeded', { route: req.path, reason: 'global_capacity_reached', status: 503 });
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(503).json({
+        error: { code: 'SERVER_BUSY', message: 'Document processing is at global capacity. Please retry shortly.', retryable: true },
+      });
+    }
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      void lease.release().catch(() => {
+        recordSecurityEvent('upload_coordination_unavailable', { route: req.path, reason: 'redis_lease_release_failed', status: 503 });
+      });
+    };
+    req.once('aborted', release);
+    res.once('finish', release);
+    res.once('close', release);
+    if (req.aborted || res.destroyed) {
+      release();
+      return;
+    }
     return next();
   };
 }
