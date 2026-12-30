@@ -112,10 +112,8 @@ export function createUpstashConcurrencyStore(options: {
       const scopeHash = crypto.createHash('sha256').update(scope).digest('hex');
       const key = `${prefix}:${scopeHash}`;
       const token = crypto.randomUUID();
-      const expiresAt = Date.now() + leaseMs;
       const result = await sendUpstashCommand(endpoint, options.token, fetchImpl, [
-        'EVAL', ACQUIRE_CONCURRENCY_SCRIPT, '1', key, String(Date.now()), String(maxConcurrent),
-        String(expiresAt), token, String(leaseMs),
+        'EVAL', ACQUIRE_CONCURRENCY_SCRIPT, '1', key, String(maxConcurrent), String(leaseMs), token,
       ]);
       if (Number(result) === 0) return null;
       if (Number(result) !== 1) throw new Error('Upstash returned an invalid concurrency lease response.');
