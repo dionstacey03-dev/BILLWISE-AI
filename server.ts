@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRateLimiter } from './server/src/middleware/uploadValidation.ts';
 import { createSecurityHeadersMiddleware } from './server/src/middleware/securityHeaders.ts';
+import { createSecurityAuditMiddleware } from './server/src/middleware/securityObservability.ts';
 import { documentRouter } from './server/src/routes/documentRoutes.ts';
 import { intelligenceRouter } from './server/src/routes/intelligenceRoutes.ts';
 
@@ -21,6 +22,7 @@ async function startServer() {
   app.disable('x-powered-by');
 
   app.use(createSecurityHeadersMiddleware({ isProduction }));
+  app.use(createSecurityAuditMiddleware());
 
   app.use((_req, res, next) => {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -34,71 +36,44 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '256kb', strict: true }));
-
-  // Secure server-side document & financial intelligence routes
   app.use('/api', globalApiLimiter, documentRouter);
   app.use('/api/intelligence', globalApiLimiter, intelligenceRouter);
 
-  // Unknown API route 404 handler
   app.use('/api/*', (_req, res) => {
-    res.status(404).json({
-      error: {
-        code: 'NOT_FOUND',
-        message: 'API endpoint not found.',
-      },
-    });
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'API endpoint not found.' } });
   });
 
-  // Safe error handler — never expose stack traces or internals
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(err);
     if (err && typeof err === 'object' && 'type' in err && (err as { type?: unknown }).type === 'entity.too.large') {
-      return res.status(413).json({
-        error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds the maximum allowed size.' },
-      });
+      return res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds the maximum allowed size.' } });
     }
     if (err instanceof SyntaxError && 'body' in err) {
-      return res.status(400).json({
-        error: { code: 'INVALID_JSON', message: 'Malformed JSON request body.' },
-      });
+      return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Malformed JSON request body.' } });
     }
     if (req.path.startsWith('/api')) {
-      return res.status(500).json({
-        error: {
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'An unexpected error occurred.',
-        },
-      });
+      return res.status(500).json({ error: { code: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred.' } });
     }
     return next(err);
   });
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
+    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get('*', (_req, res) => {
-        res.sendFile(path.join(distDir, 'index.html'));
-      });
+      app.get('*', (_req, res) => { res.sendFile(path.join(distDir, 'index.html')); });
     }
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     const model = process.env.GEMINI_MODEL?.trim() || 'gemini-helium';
     const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
-    console.log(
-      `BILLWISE AI server listening on http://localhost:${PORT} (mode: ${isProduction ? 'production' : 'development'}, model: ${model}, geminiConfigured: ${configured})`
-    );
+    console.log(`BILLWISE AI server listening on http://localhost:${PORT} (mode: ${isProduction ? 'production' : 'development'}, model: ${model}, geminiConfigured: ${configured})`);
   });
-
-  // Bound slow headers and incomplete request bodies at the HTTP server layer.
   server.headersTimeout = 65_000;
   server.requestTimeout = 90_000;
   server.keepAliveTimeout = 5_000;

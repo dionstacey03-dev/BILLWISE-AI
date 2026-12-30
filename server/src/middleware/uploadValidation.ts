@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
+import { createConfiguredRateLimitStore } from './rateLimitStore.ts';
+import { recordSecurityEvent } from './securityObservability.ts';
 
 export const SUPPORTED_MIME_TYPES = [
   'application/pdf',
@@ -28,73 +30,29 @@ export interface FileValidationResult {
   message?: string;
 }
 
-/**
- * Verifies real binary magic bytes so renamed/spoofed or corrupted files are rejected
- * before ever reaching the Gemini API.
- */
-export function validateFileBuffer(
-  buffer: Buffer,
-  declaredMimeType: string,
-  originalName: string
-): FileValidationResult {
+export function validateFileBuffer(buffer: Buffer, declaredMimeType: string, originalName: string): FileValidationResult {
   if (!buffer || buffer.length === 0) {
-    return {
-      valid: false,
-      code: 'EMPTY_DOCUMENT',
-      message: 'Uploaded file is empty (0 bytes). Please select a valid invoice or receipt.',
-    };
+    return { valid: false, code: 'EMPTY_DOCUMENT', message: 'Uploaded file is empty (0 bytes). Please select a valid invoice or receipt.' };
   }
-
   const maxBytes = getMaxUploadBytes();
   if (buffer.length > maxBytes) {
-    return {
-      valid: false,
-      code: 'FILE_TOO_LARGE',
-      message: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.`,
-    };
+    return { valid: false, code: 'FILE_TOO_LARGE', message: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB upload limit.` };
   }
-
   const isPdfHeader = buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
-  const isJpegHeader =
-    buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  const isPngHeader =
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47 &&
-    buffer[4] === 0x0d &&
-    buffer[5] === 0x0a &&
-    buffer[6] === 0x1a &&
-    buffer[7] === 0x0a;
-  const isWebpHeader =
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-
+  const isJpegHeader = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPngHeader = buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a;
+  const isWebpHeader = buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
   const normalizedMime = declaredMimeType.toLowerCase();
   const lowerName = originalName.toLowerCase();
 
   if (normalizedMime === 'application/pdf' || lowerName.endsWith('.pdf')) {
-    if (!isPdfHeader) {
-      return {
-        valid: false,
-        code: 'CORRUPTED_PDF',
-        message: 'The uploaded PDF appears corrupted or is not a valid PDF document.',
-      };
-    }
+    if (!isPdfHeader) return { valid: false, code: 'CORRUPTED_PDF', message: 'The uploaded PDF appears corrupted or is not a valid PDF document.' };
     return { valid: true, detectedMimeType: 'application/pdf' };
   }
-
   if (isJpegHeader) return { valid: true, detectedMimeType: 'image/jpeg' };
   if (isPngHeader) return { valid: true, detectedMimeType: 'image/png' };
   if (isWebpHeader) return { valid: true, detectedMimeType: 'image/webp' };
-
-  return {
-    valid: false,
-    code: 'UNSUPPORTED_FILE_TYPE',
-    message: 'Unsupported or unreadable file format. Upload a valid PDF, JPG, JPEG, PNG, or WEBP document.',
-  };
+  return { valid: false, code: 'UNSUPPORTED_FILE_TYPE', message: 'Unsupported or unreadable file format. Upload a valid PDF, JPG, JPEG, PNG, or WEBP document.' };
 }
 
 export const uploadSingleDocument = (req: Request, res: Response, next: NextFunction) => {
@@ -103,20 +61,10 @@ export const uploadSingleDocument = (req: Request, res: Response, next: NextFunc
     limits: { fileSize: getMaxUploadBytes(), files: 1 },
     fileFilter: (_req, file, cb) => {
       const lower = file.originalname.toLowerCase();
-      const allowedExt =
-        lower.endsWith('.pdf') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.jpeg') ||
-        lower.endsWith('.png') ||
-        lower.endsWith('.webp');
-      const allowedMime = (SUPPORTED_MIME_TYPES as readonly string[]).includes(
-        file.mimetype.toLowerCase()
-      );
-      if (allowedMime || allowedExt) {
-        cb(null, true);
-      } else {
-        cb(new Error('UNSUPPORTED_FILE_TYPE'));
-      }
+      const allowedExt = lower.endsWith('.pdf') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp');
+      const allowedMime = (SUPPORTED_MIME_TYPES as readonly string[]).includes(file.mimetype.toLowerCase());
+      if (allowedMime || allowedExt) cb(null, true);
+      else cb(new Error('UNSUPPORTED_FILE_TYPE'));
     },
   }).single('file');
 
@@ -124,69 +72,25 @@ export const uploadSingleDocument = (req: Request, res: Response, next: NextFunc
     if (err) {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
         const mb = Math.round(getMaxUploadBytes() / (1024 * 1024));
-        return res.status(413).json({
-          error: {
-            code: 'FILE_TOO_LARGE',
-            message: `File exceeds the maximum allowed size of ${mb} MB.`,
-          },
-        });
+        return res.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: `File exceeds the maximum allowed size of ${mb} MB.` } });
       }
-      return res.status(400).json({
-        error: {
-          code: 'UNSUPPORTED_FILE_TYPE',
-          message: 'Unsupported file type. Please upload a PDF, JPG, JPEG, PNG, or WEBP file.',
-        },
-      });
+      return res.status(400).json({ error: { code: 'UNSUPPORTED_FILE_TYPE', message: 'Unsupported file type. Please upload a PDF, JPG, JPEG, PNG, or WEBP file.' } });
     }
-
-    if (!req.file) {
-      return res.status(400).json({
-        error: {
-          code: 'MISSING_FILE',
-          message: 'No document file was attached under the "file" field.',
-        },
-      });
-    }
-
-    const validation = validateFileBuffer(
-      req.file.buffer,
-      req.file.mimetype,
-      req.file.originalname
-    );
+    if (!req.file) return res.status(400).json({ error: { code: 'MISSING_FILE', message: 'No document file was attached under the "file" field.' } });
+    const validation = validateFileBuffer(req.file.buffer, req.file.mimetype, req.file.originalname);
     if (!validation.valid || !validation.detectedMimeType) {
-      return res.status(400).json({
-        error: {
-          code: validation.code || 'INVALID_FILE',
-          message: validation.message || 'Uploaded file failed validation.',
-        },
-      });
+      return res.status(400).json({ error: { code: validation.code || 'INVALID_FILE', message: validation.message || 'Uploaded file failed validation.' } });
     }
-
-    // Store sanitized detected MIME type on request for downstream handlers
-    (req as Request & { validatedMimeType?: SupportedMimeType }).validatedMimeType =
-      validation.detectedMimeType;
+    (req as Request & { validatedMimeType?: SupportedMimeType }).validatedMimeType = validation.detectedMimeType;
     return next();
   });
 };
 
-export interface RateLimitBucket {
-  count: number;
-  resetAt: number;
-}
+export interface RateLimitBucket { count: number; resetAt: number; }
 
-/**
- * Remove expired entries and enforce a hard upper bound. Map insertion order
- * provides a deterministic oldest-entry eviction policy when all entries remain active.
- */
-export function pruneRateLimitBuckets(
-  buckets: Map<string, RateLimitBucket>,
-  now: number,
-  maxEntries: number
-): void {
+export function pruneRateLimitBuckets(buckets: Map<string, RateLimitBucket>, now: number, maxEntries: number): void {
   const safeMaximum = Math.max(0, Math.floor(maxEntries));
-  for (const [key, bucket] of buckets) {
-    if (now >= bucket.resetAt) buckets.delete(key);
-  }
+  for (const [key, bucket] of buckets) if (now >= bucket.resetAt) buckets.delete(key);
   while (buckets.size > safeMaximum) {
     const oldestKey = buckets.keys().next().value;
     if (oldestKey === undefined) break;
@@ -201,24 +105,35 @@ export function createRateLimiter(options: {
   keyFn?: (req: Request) => string;
   message?: string;
 }) {
-  if (!Number.isFinite(options.windowMs) || options.windowMs <= 0) {
-    throw new Error('Rate limiter windowMs must be a positive finite number.');
-  }
-  if (!Number.isInteger(options.maxRequests) || options.maxRequests <= 0) {
-    throw new Error('Rate limiter maxRequests must be a positive integer.');
-  }
+  if (!Number.isFinite(options.windowMs) || options.windowMs <= 0) throw new Error('Rate limiter windowMs must be a positive finite number.');
+  if (!Number.isInteger(options.maxRequests) || options.maxRequests <= 0) throw new Error('Rate limiter maxRequests must be a positive integer.');
   const maxBuckets = options.maxBuckets ?? 5000;
-  if (!Number.isInteger(maxBuckets) || maxBuckets <= 0) {
-    throw new Error('Rate limiter maxBuckets must be a positive integer.');
-  }
-
+  if (!Number.isInteger(maxBuckets) || maxBuckets <= 0) throw new Error('Rate limiter maxBuckets must be a positive integer.');
   const buckets = new Map<string, RateLimitBucket>();
+  const distributedStore = createConfiguredRateLimitStore();
 
-  return (req: Request, res: Response, next: NextFunction) => {
-    const key = options.keyFn
-      ? options.keyFn(req)
-      : req.ip || req.socket.remoteAddress || 'unknown';
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const key = options.keyFn ? options.keyFn(req) : req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
+
+    if (distributedStore) {
+      try {
+        const decision = await distributedStore.consume(key, options.windowMs, options.maxRequests);
+        if (!decision.allowed) {
+          res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+          recordSecurityEvent('rate_limit_exceeded', { route: req.path, reason: 'distributed_limit', status: 429 });
+          return res.status(429).json({ error: { code: 'RATE_LIMITED', message: options.message || `Too many requests. Please retry in ${decision.retryAfterSeconds} seconds.` } });
+        }
+        res.setHeader('RateLimit-Limit', String(options.maxRequests));
+        res.setHeader('RateLimit-Remaining', String(decision.remaining));
+        res.setHeader('RateLimit-Reset', String(decision.retryAfterSeconds));
+        return next();
+      } catch {
+        recordSecurityEvent('rate_limit_store_unavailable', { route: req.path, reason: 'upstash_unavailable', status: 503 });
+        res.setHeader('Retry-After', '5');
+        return res.status(503).json({ error: { code: 'RATE_LIMIT_STORE_UNAVAILABLE', message: 'Request protection is temporarily unavailable. Please retry shortly.', retryable: true } });
+      }
+    }
 
     let bucket = buckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
@@ -227,56 +142,27 @@ export function createRateLimiter(options: {
       buckets.set(key, bucket);
       return next();
     }
-
     if (bucket.count >= options.maxRequests) {
       const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
       res.setHeader('Retry-After', String(retryAfterSec));
-      return res.status(429).json({
-        error: {
-          code: 'RATE_LIMITED',
-          message:
-            options.message ||
-            `Too many requests. Please retry in ${retryAfterSec} seconds.`,
-        },
-      });
+      recordSecurityEvent('rate_limit_exceeded', { route: req.path, reason: 'local_limit', status: 429 });
+      return res.status(429).json({ error: { code: 'RATE_LIMITED', message: options.message || `Too many requests. Please retry in ${retryAfterSec} seconds.` } });
     }
-
     bucket.count += 1;
     return next();
   };
 }
 
-/**
- * Bounds concurrent in-memory uploads so a burst cannot allocate an unbounded
- * number of Multer memory buffers before the upstream AI timeout is reached.
- * Capacity is released on either response finish or connection close.
- */
-export function createConcurrencyLimiter(options: {
-  maxConcurrent: number;
-  retryAfterSeconds?: number;
-}) {
-  if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent <= 0) {
-    throw new Error('Concurrency limit must be a positive integer.');
-  }
+export function createConcurrencyLimiter(options: { maxConcurrent: number; retryAfterSeconds?: number }) {
+  if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent <= 0) throw new Error('Concurrency limit must be a positive integer.');
   const retryAfterSeconds = options.retryAfterSeconds ?? 5;
-  if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds <= 0) {
-    throw new Error('Concurrency retryAfterSeconds must be a positive integer.');
-  }
-
+  if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds <= 0) throw new Error('Concurrency retryAfterSeconds must be a positive integer.');
   let activeRequests = 0;
-
   return (_req: Request, res: Response, next: NextFunction) => {
     if (activeRequests >= options.maxConcurrent) {
       res.setHeader('Retry-After', String(retryAfterSeconds));
-      return res.status(503).json({
-        error: {
-          code: 'SERVER_BUSY',
-          message: 'Document processing is busy. Please retry shortly.',
-          retryable: true,
-        },
-      });
+      return res.status(503).json({ error: { code: 'SERVER_BUSY', message: 'Document processing is busy. Please retry shortly.', retryable: true } });
     }
-
     activeRequests += 1;
     let released = false;
     const release = () => {
