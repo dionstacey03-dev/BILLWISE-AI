@@ -9,7 +9,7 @@ import {
   SUPPORTED_MIME_TYPES,
   type SupportedMimeType,
   computeDocumentHash,
-  createConcurrencyLimiter,
+  createGlobalConcurrencyLimiter,
   createRateLimiter,
   getMaxUploadBytes,
   uploadSingleDocument,
@@ -23,6 +23,7 @@ import {
   isGeminiConfigured,
 } from '../services/geminiService.ts';
 import { validateStructuredExtraction } from '../services/validationService.ts';
+import { isDistributedUploadConcurrencyConfigured } from '../middleware/rateLimitStore.ts';
 
 export const documentRouter = Router();
 
@@ -61,7 +62,7 @@ const userExportRateLimiter = createRateLimiter({
   message: 'Your account has reached its export authorization limit. Please wait before retrying.',
 });
 
-const uploadConcurrencyLimiter = createConcurrencyLimiter({ maxConcurrent: 4, retryAfterSeconds: 5 });
+const uploadConcurrencyLimiter = createGlobalConcurrencyLimiter({ maxConcurrent: 4, leaseMs: 10 * 60_000, retryAfterSeconds: 5 });
 
 const classifyRateLimiter = createRateLimiter({
   windowMs: 60_000,
@@ -110,6 +111,7 @@ documentRouter.get('/health', (_req: Request, res: Response) => {
     model: getConfiguredModel(),
     maxUploadMb: Math.round(getMaxUploadBytes() / (1024 * 1024)),
     supportedMimeTypes: [...SUPPORTED_MIME_TYPES],
+    uploadConcurrency: isDistributedUploadConcurrencyConfigured() ? 'shared_redis' : 'instance_local',
   });
 });
 
