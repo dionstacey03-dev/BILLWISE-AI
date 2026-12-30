@@ -4,7 +4,9 @@ export type SecurityEventName =
   | 'authentication_failed'
   | 'workspace_access_denied'
   | 'rate_limit_exceeded'
-  | 'rate_limit_store_unavailable';
+  | 'rate_limit_store_unavailable'
+  | 'upload_concurrency_exceeded'
+  | 'upload_coordination_unavailable';
 
 const counters = new Map<SecurityEventName, number>();
 
@@ -15,7 +17,8 @@ export function recordSecurityEvent(
 ): void {
   counters.set(event, (counters.get(event) ?? 0) + 1);
   const entry = {
-    severity: event === 'authentication_failed' || event === 'workspace_access_denied' || event === 'rate_limit_store_unavailable'
+    severity: event === 'authentication_failed' || event === 'workspace_access_denied'
+      || event === 'rate_limit_store_unavailable' || event === 'upload_coordination_unavailable'
       ? 'WARNING'
       : 'NOTICE',
     event,
