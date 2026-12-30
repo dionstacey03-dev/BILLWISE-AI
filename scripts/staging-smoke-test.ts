@@ -19,8 +19,10 @@ async function checkJson(path: string) {
 const health = await checkJson('/api/health');
 if (health.status !== 'ok') throw new Error('Staging API health check did not report ok.');
 
-const database = await checkJson('/api/health/database');
-if (database.status !== 'ok') throw new Error('Staging database health check did not report ok.');
+const backendMetadata = await checkJson('/api/health/database');
+if (backendMetadata.backend !== 'cloud_firestore' || backendMetadata.authVerification !== 'firebase_admin_id_token') {
+  throw new Error('Staging backend metadata does not match the expected Firebase configuration.');
+}
 
 if (process.env.REQUIRE_SHARED_UPLOAD_CONCURRENCY === 'true' && health.uploadConcurrency !== 'shared_redis') {
   throw new Error('Shared Redis upload concurrency is required but staging reports instance-local protection.');
@@ -29,6 +31,6 @@ if (process.env.REQUIRE_SHARED_UPLOAD_CONCURRENCY === 'true' && health.uploadCon
 console.log(JSON.stringify({
   status: 'passed',
   api: 'ok',
-  database: 'ok',
+  backendMetadata: 'ok',
   uploadConcurrency: health.uploadConcurrency === 'shared_redis' ? 'shared_redis' : 'instance_local',
 }));
