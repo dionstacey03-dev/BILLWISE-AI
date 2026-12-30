@@ -169,17 +169,49 @@ export const uploadSingleDocument = (req: Request, res: Response, next: NextFunc
   });
 };
 
-interface RateLimitBucket {
+export interface RateLimitBucket {
   count: number;
   resetAt: number;
+}
+
+/**
+ * Remove expired entries and enforce a hard upper bound. Map insertion order
+ * provides a deterministic oldest-entry eviction policy when all entries remain active.
+ */
+export function pruneRateLimitBuckets(
+  buckets: Map<string, RateLimitBucket>,
+  now: number,
+  maxEntries: number
+): void {
+  const safeMaximum = Math.max(0, Math.floor(maxEntries));
+  for (const [key, bucket] of buckets) {
+    if (now >= bucket.resetAt) buckets.delete(key);
+  }
+  while (buckets.size > safeMaximum) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
+  }
 }
 
 export function createRateLimiter(options: {
   windowMs: number;
   maxRequests: number;
+  maxBuckets?: number;
   keyFn?: (req: Request) => string;
   message?: string;
 }) {
+  if (!Number.isFinite(options.windowMs) || options.windowMs <= 0) {
+    throw new Error('Rate limiter windowMs must be a positive finite number.');
+  }
+  if (!Number.isInteger(options.maxRequests) || options.maxRequests <= 0) {
+    throw new Error('Rate limiter maxRequests must be a positive integer.');
+  }
+  const maxBuckets = options.maxBuckets ?? 5000;
+  if (!Number.isInteger(maxBuckets) || maxBuckets <= 0) {
+    throw new Error('Rate limiter maxBuckets must be a positive integer.');
+  }
+
   const buckets = new Map<string, RateLimitBucket>();
 
   return (req: Request, res: Response, next: NextFunction) => {
@@ -188,16 +220,11 @@ export function createRateLimiter(options: {
       : req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
 
-    if (buckets.size > 5000) {
-      for (const [k, b] of buckets.entries()) {
-        if (now >= b.resetAt) buckets.delete(k);
-      }
-    }
-
-    const bucket = buckets.get(key);
-
+    let bucket = buckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
-      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      pruneRateLimitBuckets(buckets, now, maxBuckets - 1);
+      bucket = { count: 1, resetAt: now + options.windowMs };
+      buckets.set(key, bucket);
       return next();
     }
 
@@ -215,6 +242,50 @@ export function createRateLimiter(options: {
     }
 
     bucket.count += 1;
+    return next();
+  };
+}
+
+/**
+ * Bounds concurrent in-memory uploads so a burst cannot allocate an unbounded
+ * number of Multer memory buffers before the upstream AI timeout is reached.
+ * Capacity is released on either response finish or connection close.
+ */
+export function createConcurrencyLimiter(options: {
+  maxConcurrent: number;
+  retryAfterSeconds?: number;
+}) {
+  if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent <= 0) {
+    throw new Error('Concurrency limit must be a positive integer.');
+  }
+  const retryAfterSeconds = options.retryAfterSeconds ?? 5;
+  if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds <= 0) {
+    throw new Error('Concurrency retryAfterSeconds must be a positive integer.');
+  }
+
+  let activeRequests = 0;
+
+  return (_req: Request, res: Response, next: NextFunction) => {
+    if (activeRequests >= options.maxConcurrent) {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(503).json({
+        error: {
+          code: 'SERVER_BUSY',
+          message: 'Document processing is busy. Please retry shortly.',
+          retryable: true,
+        },
+      });
+    }
+
+    activeRequests += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      activeRequests = Math.max(0, activeRequests - 1);
+    };
+    res.once('finish', release);
+    res.once('close', release);
     return next();
   };
 }

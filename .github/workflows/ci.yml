@@ -2,7 +2,7 @@ name: BILLWISE AI CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'security/phase-5-1-backend-authorization']
   push:
     branches: [main]
 

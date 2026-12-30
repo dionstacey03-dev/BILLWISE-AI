@@ -9,6 +9,7 @@ import {
   SUPPORTED_MIME_TYPES,
   type SupportedMimeType,
   computeDocumentHash,
+  createConcurrencyLimiter,
   createRateLimiter,
   getMaxUploadBytes,
   uploadSingleDocument,
@@ -59,6 +60,8 @@ const userExportRateLimiter = createRateLimiter({
   keyFn: (req) => `export-user:${(req as AuthenticatedRequest).authUser?.uid || req.ip || 'anon'}`,
   message: 'Your account has reached its export authorization limit. Please wait before retrying.',
 });
+
+const uploadConcurrencyLimiter = createConcurrencyLimiter({ maxConcurrent: 4, retryAfterSeconds: 5 });
 
 const classifyRateLimiter = createRateLimiter({
   windowMs: 60_000,
@@ -160,6 +163,7 @@ documentRouter.post(
   requireWorkspacePermission('documentUpload'),
   userExtractRateLimiter,
   extractRateLimiter,
+  uploadConcurrencyLimiter,
   uploadSingleDocument,
   async (req: Request, res: Response) => {
     try {
@@ -199,6 +203,7 @@ documentRouter.post(
   requireWorkspacePermission('documentUpload'),
   userExtractRateLimiter,
   extractRateLimiter,
+  uploadConcurrencyLimiter,
   uploadSingleDocument,
   async (req: Request, res: Response) => {
     try {
@@ -238,6 +243,7 @@ documentRouter.post(
   requireWorkspacePermission('documentUpload'),
   userClassifyRateLimiter,
   classifyRateLimiter,
+  uploadConcurrencyLimiter,
   uploadSingleDocument,
   async (req: Request, res: Response) => {
     try {

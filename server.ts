@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRateLimiter } from './server/src/middleware/uploadValidation.ts';
+import { createSecurityHeadersMiddleware } from './server/src/middleware/securityHeaders.ts';
 import { documentRouter } from './server/src/routes/documentRoutes.ts';
 import { intelligenceRouter } from './server/src/routes/intelligenceRoutes.ts';
 
@@ -19,9 +20,9 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
+  app.use(createSecurityHeadersMiddleware({ isProduction }));
+
   app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
@@ -32,7 +33,7 @@ async function startServer() {
     message: 'API request limit reached. Please wait a moment and try again.',
   });
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '256kb', strict: true }));
 
   // Secure server-side document & financial intelligence routes
   app.use('/api', globalApiLimiter, documentRouter);
@@ -51,6 +52,11 @@ async function startServer() {
   // Safe error handler — never expose stack traces or internals
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(err);
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: unknown }).type === 'entity.too.large') {
+      return res.status(413).json({
+        error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds the maximum allowed size.' },
+      });
+    }
     if (err instanceof SyntaxError && 'body' in err) {
       return res.status(400).json({
         error: { code: 'INVALID_JSON', message: 'Malformed JSON request body.' },
@@ -84,13 +90,18 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     const model = process.env.GEMINI_MODEL?.trim() || 'gemini-helium';
     const configured = Boolean(process.env.GEMINI_API_KEY?.trim());
     console.log(
       `BILLWISE AI server listening on http://localhost:${PORT} (mode: ${isProduction ? 'production' : 'development'}, model: ${model}, geminiConfigured: ${configured})`
     );
   });
+
+  // Bound slow headers and incomplete request bodies at the HTTP server layer.
+  server.headersTimeout = 65_000;
+  server.requestTimeout = 90_000;
+  server.keepAliveTimeout = 5_000;
 }
 
 startServer().catch((err) => {
