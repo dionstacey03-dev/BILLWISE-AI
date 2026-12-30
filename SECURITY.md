@@ -38,7 +38,7 @@ Document extraction, reprocessing, and classification use a shared Redis concurr
 - Redis Lua scripts make lease acquisition and release atomic. Lease keys use a fixed service scope, not user or workspace identifiers.
 - Leases expire after ten minutes to recover capacity if a process crashes before releasing a lease. Normal completion and client disconnect release capacity immediately.
 - The API health response identifies whether upload concurrency is `shared_redis` or `instance_local`; it does not expose Redis hostnames or credentials.
-- Run `STAGING_BASE_URL=https://your-staging-api.example REQUIRE_SHARED_UPLOAD_CONCURRENCY=true bun run smoke:staging` after deploying to staging. The script checks the API and database health probes and, when required, confirms shared Redis coordination is active. It sends no credentials and does not mutate data.
+- Run `STAGING_BASE_URL=https://your-staging-api.example REQUIRE_SHARED_UPLOAD_CONCURRENCY=true bun run smoke:staging` after deploying to staging. The script checks the API health response and expected backend metadata (it does not perform a live Firestore connectivity test) and, when required, confirms shared Redis coordination is active. It sends no credentials and does not mutate data.
 - A passing CI build is not a substitute for staging verification. Do not enable production traffic until staging smoke checks, Redis failure behaviour, and multi-instance load tests pass.
 
 ## Security observability
